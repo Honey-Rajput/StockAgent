@@ -305,6 +305,43 @@ def find_top10_swing_finalists(
     """Scan Top 1500 NSE stocks from local 1d OHLCV cache and return top N Manas Arora VCP finalists."""
     symbols = [s.strip().upper().replace(".NS", "") for s in get_top1500_nse_symbols() if s.strip()]
     bulk_data = bulk_get_cached_ohlcv(symbols, "1d")
+    if len(bulk_data) < 50:
+        # Fallback for cloud/fresh environments where local 1d cache is not yet populated
+        import yfinance as yf
+        from local_cache_manager import save_to_cache_bulk
+        fallback_syms = symbols[:500]
+        downloaded = {}
+        for i in range(0, len(fallback_syms), 100):
+            chunk = fallback_syms[i:i + 100]
+            tickers = [f"{s}.NS" for s in chunk]
+            try:
+                raw = yf.download(tickers, period="1y", interval="1d", progress=False, threads=False, timeout=20)
+                if raw is not None and not raw.empty:
+                    for s in chunk:
+                        tk = f"{s}.NS"
+                        try:
+                            if isinstance(raw.columns, pd.MultiIndex):
+                                all_t = raw.columns.get_level_values(1).unique().tolist()
+                                matched = next((t for t in all_t if t.upper() == tk.upper()), None)
+                                if not matched:
+                                    continue
+                                s_df = raw.xs(matched, axis=1, level=1).dropna(subset=["Close"]).copy()
+                            else:
+                                s_df = raw.dropna(subset=["Close"]).copy() if len(chunk) == 1 else None
+                            if s_df is not None and len(s_df) >= 130:
+                                s_df = s_df.reset_index()
+                                s_df.rename(columns={s_df.columns[0]: "Date"}, inplace=True)
+                                bulk_data[s] = s_df
+                                downloaded[s] = s_df
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        if downloaded:
+            try:
+                save_to_cache_bulk(downloaded, "1d")
+            except Exception:
+                pass
     if benchmark_3m_ret is None:
         benchmark_3m_ret = get_market_suitability().get("nifty_3m_ret", 0.0)
 

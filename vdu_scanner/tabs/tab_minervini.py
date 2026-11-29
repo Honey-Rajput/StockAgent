@@ -139,16 +139,19 @@ def render():
             st.markdown("---")
             
             # Interactive filter
-            f_min1, f_min2 = st.columns([1, 2])
-            show_early_only = f_min1.checkbox("🏆 Show Early Stage-2 Only (Accumulation Zone)", value=False, key="min_filter_early_only")
-            
+            f_min1, f_min2, _ = st.columns([2, 1.5, 2.5])
+            show_early_only = f_min1.checkbox("🏆 Show Early Stage-2 Only (Accumulation Zone)", value=True, key="min_filter_early_only")
+            min_top_n = f_min2.selectbox("Show Top:", [20, 30, 50, "All"], index=1, key="min_top_n_live")
+
             display_data = early_list if show_early_only else minervini_data
-            
+
             if len(display_data) == 0:
                 st.warning("⚠️ No stocks match the active filters in this template view.")
             else:
                 # Sort by remaining target percentage descending
                 sorted_minervini = sorted(display_data, key=lambda x: x.get('target_price', 0.0) - x.get('cmp', 0.0), reverse=True)
+                if min_top_n != "All":
+                    sorted_minervini = sorted_minervini[:int(min_top_n)]
                 
                 # Premium CSV download option
                 export_min = []
@@ -220,13 +223,17 @@ def render():
                 
                 st.markdown("---")
                 
-                show_early_only_h = st.checkbox("🏆 Show Early Stage-2 Only (Accumulation Zone)", value=False, key="min_filter_early_only_h")
+                fh_min1, fh_min2, _ = st.columns([2, 1.5, 2.5])
+                show_early_only_h = fh_min1.checkbox("🏆 Show Early Stage-2 Only (Accumulation Zone)", value=True, key="min_filter_early_only_h")
+                min_top_n_h = fh_min2.selectbox("Show Top:", [20, 30, 50, "All"], index=1, key="min_top_n_hist")
                 display_data_h = early_list if show_early_only_h else h_minervini
-                
+
                 if len(display_data_h) == 0:
                     st.warning("⚠️ No stocks match the active filters in this historical view.")
                 else:
                     sorted_minervini_h = sorted(display_data_h, key=lambda x: x.get('target_price', 0.0) - x.get('cmp', 0.0), reverse=True)
+                    if min_top_n_h != "All":
+                        sorted_minervini_h = sorted_minervini_h[:int(min_top_n_h)]
                     
                     # Premium CSV download option
                     export_min_h = []
