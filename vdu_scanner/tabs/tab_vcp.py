@@ -113,8 +113,8 @@ def render():
                         str(last.get(k, "")) == "SQUEEZE"
                         for k in ("vcp_txt", "vcp10_txt", "vcp15_txt")
                     )
-                    # Only keep real setups: PASSED Minervini Trend Template OR active Squeeze / Entry Signal
-                    if ("PASSED" not in tpr_txt) and (not has_squeeze) and (entry_sig not in ("BREAKOUT", "EARLY ENTRY")):
+                    # Require PASSED Minervini Trend Template AND active Squeeze or Entry Signal
+                    if ("PASSED" not in tpr_txt) or (not has_squeeze and entry_sig not in ("BREAKOUT", "EARLY ENTRY")):
                         continue
 
                     result = {
@@ -164,10 +164,48 @@ def render():
     # Display results
     if st.session_state.get('vcp_minervini_results'):
         v_df = pd.DataFrame(st.session_state.vcp_minervini_results)
-        
-        vcp_count = len(v_df)
-        st.success(f"Found {vcp_count} VCP+Minervini setups!")
-        
+        total_vcp_raw = len(v_df)
+
+        col1, col2, col3 = st.columns([2.5, 2.5, 1.5])
+        with col1:
+            show_buyable = st.checkbox("Show Buyable Only (Buying Pressure, Low Risk, PASSED Trend)", value=True, key="vcp_show_buyable")
+        with col2:
+            show_squeeze = st.checkbox("Show 'Squeeze' / Entry Signals Only", value=True, key="vcp_show_squeeze")
+        with col3:
+            vcp_top_n = st.selectbox("Show Top:", [20, 30, 50, "All"], index=1, key="vcp_top_n_sel")
+
+        # Reorder columns for display
+        display_cols = ['Rank', 'Score', 'symbol', 'Sector', 'close', 'Entry Signal', 'Trend (TPR)',
+                       'Pressure', 'Risk (50d)', 'RS Proxy', 'VCP (5d)', 'VCP range %', 'VCP (10d)', 'VCP 10d range %', 'VCP (15d)', 'VCP 15d range %', 'date']
+        available_cols = [c for c in display_cols if c in v_df.columns]
+        v_df = v_df[available_cols]
+
+        if show_buyable:
+            if 'Pressure' in v_df.columns:
+                v_df = v_df[v_df['Pressure'].str.contains('Buying', case=False, na=False)]
+            if 'Risk (50d)' in v_df.columns:
+                v_df = v_df[v_df['Risk (50d)'].str.contains('Low Risk', case=False, na=False)]
+            if 'Trend (TPR)' in v_df.columns:
+                v_df = v_df[v_df['Trend (TPR)'].str.contains('PASSED', case=False, na=False)]
+
+        if show_squeeze:
+            if 'Entry Signal' in v_df.columns:
+                mask = v_df['Entry Signal'].isin(["BREAKOUT", "EARLY ENTRY"])
+                if 'VCP (5d)' in v_df.columns: mask = mask | (v_df['VCP (5d)'] == 'SQUEEZE')
+                if 'VCP (10d)' in v_df.columns: mask = mask | (v_df['VCP (10d)'] == 'SQUEEZE')
+                if 'VCP (15d)' in v_df.columns: mask = mask | (v_df['VCP (15d)'] == 'SQUEEZE')
+                v_df = v_df[mask]
+
+        _max_cmp_vcp = float(st.session_state.get("global_max_cmp", 0))
+        if _max_cmp_vcp > 0 and 'close' in v_df.columns:
+            v_df = v_df[v_df['close'].astype(float) <= _max_cmp_vcp]
+
+        filtered_cnt = len(v_df)
+        if vcp_top_n != "All":
+            v_df = v_df.head(int(vcp_top_n))
+
+        st.success(f"Showing {len(v_df)} of {filtered_cnt} high-conviction VCP+Minervini setups (from {total_vcp_raw} cached)!")
+
         # CSV Download
         col_btn, _ = st.columns([2, 8])
         with col_btn:
@@ -179,38 +217,6 @@ def render():
                 mime="text/csv",
                 use_container_width=True
             )
-        
-        col1, col2 = st.columns(2)
-        with col1:
-            show_buyable = st.checkbox("Show Buyable Only (Buying Pressure, Low Risk, PASSED Trend)", value=False)
-        with col2:
-            show_squeeze = st.checkbox("Show 'Squeeze' / Entry Signals Only", value=False)
-
-        # Reorder columns for display
-        display_cols = ['Rank', 'Score', 'symbol', 'Sector', 'close', 'Entry Signal', 'Trend (TPR)', 
-                       'Pressure', 'Risk (50d)', 'RS Proxy', 'VCP (5d)', 'VCP range %', 'VCP (10d)', 'VCP 10d range %', 'VCP (15d)', 'VCP 15d range %', 'date']
-        available_cols = [c for c in display_cols if c in v_df.columns]
-        v_df = v_df[available_cols]
-        
-        if show_buyable:
-            if 'Pressure' in v_df.columns:
-                v_df = v_df[v_df['Pressure'].str.contains('Buying', case=False, na=False)]
-            if 'Risk (50d)' in v_df.columns:
-                v_df = v_df[v_df['Risk (50d)'].str.contains('Low Risk', case=False, na=False)]
-            if 'Trend (TPR)' in v_df.columns:
-                v_df = v_df[v_df['Trend (TPR)'].str.contains('PASSED', case=False, na=False)]
-                
-        if show_squeeze:
-            if 'Entry Signal' in v_df.columns:
-                mask = v_df['Entry Signal'].isin(["BREAKOUT", "EARLY ENTRY"])
-                if 'VCP (5d)' in v_df.columns: mask = mask | (v_df['VCP (5d)'] == 'SQUEEZE')
-                if 'VCP (10d)' in v_df.columns: mask = mask | (v_df['VCP (10d)'] == 'SQUEEZE')
-                if 'VCP (15d)' in v_df.columns: mask = mask | (v_df['VCP (15d)'] == 'SQUEEZE')
-                v_df = v_df[mask]
-        
-        _max_cmp_vcp = float(st.session_state.get("global_max_cmp", 0))
-        if _max_cmp_vcp > 0 and 'close' in v_df.columns:
-            v_df = v_df[v_df['close'].astype(float) <= _max_cmp_vcp]
 
         if 'symbol' in v_df.columns:
             v_df['symbol'] = v_df['symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")
