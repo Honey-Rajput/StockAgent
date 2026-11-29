@@ -388,7 +388,7 @@ def render():
             buy_daily = df_daily[df_daily['D Zone'] == '✅ Can Buy (Near Support)']
             st.markdown(f"**{len(buy_daily)}** stocks in Daily Buy Zone | **{len(df_daily)}** total with daily data")
             st.caption("💡 **Buy Range (VAL)** = Support level to buy near | **Target (POC)** = High-volume fair value | **Resistance (VAH)** = Upper boundary")
-            disp_daily = df_daily.copy()
+            disp_daily = append_nitin_df_columns(df_daily.copy(), symbol_col="Symbol")
             if 'Symbol' in disp_daily.columns:
                 disp_daily['Symbol'] = disp_daily['Symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")
             st.dataframe(disp_daily, width="stretch", hide_index=True, column_config=vp_col_config)
@@ -413,7 +413,7 @@ def render():
             buy_weekly = df_weekly[df_weekly['W Zone'] == '✅ Can Buy (Near Support)']
             st.markdown(f"**{len(buy_weekly)}** stocks in Weekly Buy Zone | **{len(df_weekly)}** total with weekly data")
             st.caption("💡 **Buy Range (VAL)** = Support level to buy near | **Target (POC)** = High-volume fair value | **Resistance (VAH)** = Upper boundary")
-            disp_weekly = df_weekly.copy()
+            disp_weekly = append_nitin_df_columns(df_weekly.copy(), symbol_col="Symbol")
             if 'Symbol' in disp_weekly.columns:
                 disp_weekly['Symbol'] = disp_weekly['Symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")
             st.dataframe(disp_weekly, width="stretch", hide_index=True, column_config=vp_col_config)
@@ -438,7 +438,7 @@ def render():
             buy_monthly = df_monthly[df_monthly['M Zone'] == '✅ Can Buy (Near Support)']
             st.markdown(f"**{len(buy_monthly)}** stocks in Monthly Buy Zone | **{len(df_monthly)}** total with monthly data")
             st.caption("💡 **Buy Range (VAL)** = Support level to buy near | **Target (POC)** = High-volume fair value | **Resistance (VAH)** = Upper boundary")
-            disp_monthly = df_monthly.copy()
+            disp_monthly = append_nitin_df_columns(df_monthly.copy(), symbol_col="Symbol")
             if 'Symbol' in disp_monthly.columns:
                 disp_monthly['Symbol'] = disp_monthly['Symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")
             st.dataframe(disp_monthly, width="stretch", hide_index=True, column_config=vp_col_config)
