@@ -22,6 +22,7 @@ from data_fetcher import get_top1500_nse_symbols, get_stock_sector
 from local_cache_manager import bulk_get_cached_ohlcv
 from breadth_ledger import get_stock_cluster_tag, get_market_breadth_summary
 from trading_rules import evaluate_manas_trend_rules
+from nitin_indicators import compute_all_nitin_metrics, compute_date_ray
 from utils import get_day_change_badge_html
 import watchlist
 
@@ -232,6 +233,7 @@ def score_swing_candidate(
     target_price = round(max(high_1m * 1.10, cmp_val + risk * 2.5), 2)
 
     m_rules = evaluate_manas_trend_rules(df, base_pivot=recent_low_15, benchmark_3m_ret=benchmark_3m_ret)
+    nitin = compute_all_nitin_metrics(df)
 
     # Composite Score (0 - 100)
     run_pts = min(25.0, max(0.0, (prior_run_pct - 35.0) * 0.35 + 10.0))
@@ -241,7 +243,9 @@ def score_swing_candidate(
     ib_pts = 5.0 if is_inside_bar else 0.0
     cluster_tag = get_stock_cluster_tag(sym)
     cluster_pts = 10.0 if cluster_tag else 0.0
-    total_score = round(run_pts + vcp_pts + gap_pts + dry_pts + ib_pts + cluster_pts, 1)
+    pp_pts = 5.0 if nitin["is_pocket_pivot"] else (2.5 if nitin["pp_count_20d"] >= 2 else 0.0)
+    burst_pts = 5.0 if nitin["burst_power"] >= 15 else (2.5 if nitin["burst_power"] >= 10 else 0.0)
+    total_score = round(min(100.0, run_pts + vcp_pts + gap_pts + dry_pts + ib_pts + cluster_pts + pp_pts + burst_pts), 1)
 
     if has_gap_up_break and gap_days_ago == 0:
         verdict = f"🚀 Gap-Up +{best_gap_pct:.1f}% VCP"
@@ -290,6 +294,14 @@ def score_swing_candidate(
         "pyramid_label": m_rules["pyramid_label"],
         "rs_vs_nifty": m_rules["rs_vs_nifty"],
         "extension_label": m_rules["extension_label"],
+        "is_pocket_pivot": nitin["is_pocket_pivot"],
+        "pp_vol_ratio": nitin["pp_vol_ratio"],
+        "pp_count_20d": nitin["pp_count_20d"],
+        "burst_power": nitin["burst_power"],
+        "burst_tier": nitin["burst_tier"],
+        "adr_pct": nitin["adr_pct"],
+        "is_nr7": nitin["is_nr7"],
+        "sqz_state": nitin["sqz_state"],
     }
 
 
@@ -506,17 +518,28 @@ def render():
             if r["cluster_tag"] else ""
         )
         ib_tag = ' <span style="background:rgba(56,189,248,0.2);color:#38bdf8;padding:1px 4px;border-radius:3px;font-size:0.67rem;font-weight:700;">IB</span>' if r["is_inside_bar"] else ""
+        nr7_tag = ' <span style="background:rgba(245,158,11,0.2);color:#fbbf24;padding:1px 4px;border-radius:3px;font-size:0.67rem;font-weight:700;">NR7</span>' if r.get("is_nr7") else ""
+        pp_badge = (
+            f'<span style="color:#00e676;font-weight:800;">🔥 PP ({r.get("pp_vol_ratio", 0):.1f}x)</span>'
+            if r.get("is_pocket_pivot")
+            else f'<span style="color:#94a3b8;">{r.get("pp_count_20d", 0)} in 20d</span>'
+        )
+        bp_val = r.get("burst_power", 0)
+        bp_col = "#00e676" if bp_val >= 15 else ("#fbbf24" if bp_val >= 10 else "#ef4444")
         sl_warn = " ⚠️>2%" if r["sl_dist_pct"] > 5.0 else ""
         rows_html.append(
             f'<tr style="border-bottom:1px solid rgba(255,255,255,0.06);">'
             f'<td style="padding:9px 6px;text-align:center;font-weight:800;color:#fbbf24;">#{idx}</td>'
-            f'<td style="padding:9px 6px;"><a href="https://in.tradingview.com/chart/?symbol=NSE:{sym}" target="_blank" style="color:#38bdf8;font-weight:800;text-decoration:none;">{sym} ↗</a>{ib_tag}{cl_tag}'
+            f'<td style="padding:9px 6px;"><a href="https://in.tradingview.com/chart/?symbol=NSE:{sym}" target="_blank" style="color:#38bdf8;font-weight:800;text-decoration:none;">{sym} ↗</a>{ib_tag}{nr7_tag}{cl_tag}'
             f'<div style="font-size:0.7rem;color:#64748b;">{r["sector"]} · ₹{r["avg_traded_val_cr"]}Cr/d</div></td>'
             f'<td style="padding:9px 6px;text-align:right;font-weight:700;color:#f8fafc;">₹{r["cmp"]:,.2f}</td>'
             f'<td style="padding:9px 6px;text-align:center;">{get_day_change_badge_html(r["day_change_pct"])}</td>'
             f'<td style="padding:9px 6px;text-align:center;font-weight:800;color:#00e676;">+{r["prior_run_pct"]:.0f}%</td>'
             f'<td style="padding:9px 6px;text-align:center;color:#fca5a5;">{r["dd_1m_high_pct"]:.1f}%</td>'
             f'<td style="padding:9px 6px;text-align:center;color:#22d3ee;font-weight:700;">{r["last3_range_pct"]:.1f}% / {r["vol_dry_ratio"]:.2f}x</td>'
+            f'<td style="padding:9px 6px;text-align:center;font-size:0.76rem;">{pp_badge}</td>'
+            f'<td style="padding:9px 6px;text-align:center;font-weight:800;color:{bp_col};">{bp_val}</td>'
+            f'<td style="padding:9px 6px;text-align:center;font-size:0.74rem;color:#cbd5e1;">{r.get("adr_pct", 0):.1f}%<div style="font-size:0.66rem;">{r.get("sqz_state", "—")}</div></td>'
             f'<td style="padding:9px 6px;text-align:right;color:#38bdf8;font-weight:700;">₹{r["entry_trigger"]:,.2f}'
             f'<div style="font-size:0.66rem;color:#94a3b8;">Gap ₹{r["ss_gap_low"]:,.0f}–{r["ss_gap_high"]:,.0f}</div></td>'
             f'<td style="padding:9px 6px;text-align:right;color:#ef4444;font-weight:600;">₹{r["stop_loss"]:,.2f}'
@@ -540,6 +563,9 @@ def render():
         '<th style="padding:9px 6px;text-align:center;color:#00e676;">Run</th>'
         '<th style="padding:9px 6px;text-align:center;">Off 1M</th>'
         '<th style="padding:9px 6px;text-align:center;">3d Rng / Vol</th>'
+        '<th style="padding:9px 6px;text-align:center;color:#00e676;">Pocket Pivot</th>'
+        '<th style="padding:9px 6px;text-align:center;color:#fbbf24;">Burst</th>'
+        '<th style="padding:9px 6px;text-align:center;">ADR% / Sqz</th>'
         '<th style="padding:9px 6px;text-align:right;color:#38bdf8;">Strong Start</th>'
         '<th style="padding:9px 6px;text-align:right;">Initial SL</th>'
         '<th style="padding:9px 6px;text-align:left;">Trail Stop</th>'
@@ -594,6 +620,24 @@ def render():
         f"Risk Qty: **{risk_qty}**, Max-Alloc Qty ({max_alloc_pct:.0f}%): **{alloc_qty}** → "
         f"**Final Qty: {final_qty:,} shares** (₹{actual_invest:,.0f} invested, Actual Risk **₹{actual_risk:,.0f}**)."
     )
+
+    # Anchor Date Horizontal Ray (@finallynitin)
+    ray_c1, ray_c2, ray_c3 = st.columns([1.6, 1.4, 4])
+    with ray_c1:
+        anchor_dt = st.date_input("📍 Anchor Ray Date:", value=pd.Timestamp.today().date() - pd.Timedelta(days=30), key="sf_ray_date")
+    with ray_c2:
+        ray_src = st.selectbox("Ray Source:", ["High", "Close", "Low", "Open"], index=0, key="sf_ray_src")
+    with ray_c3:
+        _ray_df = bulk_get_cached_ohlcv([sel_sym], "1d").get(sel_sym)
+        _ray_info = compute_date_ray(_ray_df, anchor_dt.strftime("%Y-%m-%d"), price_source=ray_src)
+        if _ray_info["ray_level"] is not None:
+            _ray_col = "🟢 Above" if _ray_info["is_above"] else "🔴 Below"
+            st.markdown(
+                f"<div style='padding-top:28px;font-size:0.88rem;'>"
+                f"<b>Ray ({_ray_info['anchor_found']} {ray_src}): ₹{_ray_info['ray_level']:,.2f}</b> &nbsp;|&nbsp; "
+                f"{_ray_col} ({_ray_info['dist_pct']:+.2f}%)</div>",
+                unsafe_allow_html=True,
+            )
 
     _render_chart(sel_sym, selected_cand)
 
