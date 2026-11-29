@@ -179,7 +179,7 @@ def render():
                 sa_list = [r for r in sa_list if r['symbol'] in valid_set]
                 
         if len(sa_list) > 0:
-            sa_col1, sa_col2 = st.columns([3, 7])
+            sa_col1, sa_col2, sa_col3 = st.columns([3, 3, 2])
             with sa_col1:
                 sa_stage_filter = st.selectbox(
                     "🎯 Filter Stage:",
@@ -187,6 +187,16 @@ def render():
                     index=0,
                     key="sa_stage_filter_sel"
                 )
+            with sa_col2:
+                sa_sort_by = st.selectbox(
+                    "📊 Rank By:",
+                    ["Template Score + 6M Return ↓", "6M Return ↓", "Nearest 52W High ↓", "CMP ↑"],
+                    index=0,
+                    key="sa_sort_by_sel"
+                )
+            with sa_col3:
+                sa_top_n = st.selectbox("Show Top:", [20, 30, 50, "All"], index=1, key="sa_top_n_sel")
+
             if "8/8" in sa_stage_filter:
                 sa_list = [r for r in sa_list if r.get('stage') == 2 and int(r.get('score') or 0) >= 8]
             elif "Stage 2 Only" in sa_stage_filter:
@@ -196,17 +206,37 @@ def render():
             if _max_cmp_sa > 0:
                 sa_list = [r for r in sa_list if float(r.get('cmp') or 0.0) <= _max_cmp_sa]
 
+            def _sret_val(r):
+                return float(r.get('sret') if r.get('sret') is not None else (r.get('sRet') or 0.0))
+
+            def _dist_52h(r):
+                hi = float(r.get('hi52') or 0.0)
+                c = float(r.get('cmp') or 0.0)
+                return ((c - hi) / hi * 100.0) if hi > 0 else -100.0
+
+            if sa_sort_by == "Template Score + 6M Return ↓":
+                sa_list = sorted(sa_list, key=lambda r: (int(r.get('score') or 0), _sret_val(r), _dist_52h(r)), reverse=True)
+            elif sa_sort_by == "6M Return ↓":
+                sa_list = sorted(sa_list, key=_sret_val, reverse=True)
+            elif sa_sort_by == "Nearest 52W High ↓":
+                sa_list = sorted(sa_list, key=_dist_52h, reverse=True)
+            elif sa_sort_by == "CMP ↑":
+                sa_list = sorted(sa_list, key=lambda r: float(r.get('cmp') or 0.0))
+
         if len(sa_list) > 0:
-            st.markdown(f"### 📊 Stage Analysis Setups ({len(sa_list)} stocks)")
+            total_sa_filtered = len(sa_list)
+            display_sa = sa_list[:int(sa_top_n)] if sa_top_n != "All" else sa_list
+            st.markdown(f"### 📊 Stage Analysis Setups (Showing Top {len(display_sa)} of {total_sa_filtered} ranked stocks)")
             
             # Excel Download button
             import io
-            df_export = pd.DataFrame(sa_list)
+            df_export = pd.DataFrame(display_sa)
             if 'sRet' in df_export.columns:
                 df_export.rename(columns={'sRet': 'sret'}, inplace=True)
             df_export['symbol'] = df_export['symbol'].astype(str).str.replace('.NS', '', regex=False)
-            df_export = df_export[['symbol', 'company_name', 'cmp', 'stage', 'template_str', 'score', 'sret', 'lo52', 'hi52']]
-            df_export.columns = ['Symbol', 'Company', 'CMP', 'Stage', 'Template', 'Score', '6M Return', '52W Low', '52W High']
+            df_export.insert(0, 'Rank', range(1, len(df_export) + 1))
+            df_export = df_export[['Rank', 'symbol', 'company_name', 'cmp', 'stage', 'template_str', 'score', 'sret', 'lo52', 'hi52']]
+            df_export.columns = ['Rank', 'Symbol', 'Company', 'CMP', 'Stage', 'Template', 'Score', '6M Return', '52W Low', '52W High']
             
             buffer = io.BytesIO()
             with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
@@ -224,20 +254,31 @@ def render():
             html_parts = []
             html_parts.append('<table class="styled-table" style="width:100%; border-collapse:collapse; background:#0D1B2A; color:white; border: 1px solid #1e293b;">')
             html_parts.append('<thead>')
-            html_parts.append('<tr style="background:#1e293b; color:#C9A84C; font-size:14px; text-align:left;">')
+            html_parts.append('<tr style="background:#1e293b; color:#C9A84C; font-size:13px; text-align:left;">')
+            html_parts.append('<th style="padding:10px; text-align:center;">RANK</th>')
             html_parts.append('<th style="padding:10px;">STOCK</th>')
+            html_parts.append('<th style="padding:10px; text-align:right;">CMP</th>')
             html_parts.append('<th style="padding:10px;">STAGE</th>')
             html_parts.append('<th style="padding:10px;">TEMPLATE</th>')
+            html_parts.append('<th style="padding:10px; text-align:right;">6M RETURN</th>')
+            html_parts.append('<th style="padding:10px; text-align:right;">FROM 52W HIGH</th>')
+            html_parts.append('<th style="padding:10px; text-align:right;">FROM 52W LOW</th>')
             html_parts.append('</tr>')
             html_parts.append('</thead>')
             html_parts.append('<tbody>')
             
-            for r in sa_list:
+            for rank_idx, r in enumerate(display_sa, 1):
                 sym = r['symbol']
                 sym_display = sym.replace('.NS', '')
                 stg = r['stage']
                 tmpl = r['template_str']
                 sc = r['score']
+                cmp_v = float(r.get('cmp') or 0.0)
+                sret_pct = _sret_val(r) * 100.0
+                hi52_v = float(r.get('hi52') or 0.0)
+                lo52_v = float(r.get('lo52') or 0.0)
+                from_52h = ((cmp_v - hi52_v) / hi52_v * 100.0) if hi52_v > 0 else 0.0
+                from_52l = ((cmp_v - lo52_v) / lo52_v * 100.0) if lo52_v > 0 else 0.0
                 
                 # Colors based on Pine Script mapping
                 if stg == 2:
@@ -254,11 +295,17 @@ def render():
                     stg_col = "#C0C0C0" # silver
                     
                 tmpl_col = "#00FF00" if sc >= 7 else ("#FFFF00" if sc >= 5 else "#808080")
+                ret_col = "#00e676" if sret_pct >= 0 else "#ef4444"
                 
                 html_parts.append('<tr style="border-bottom:1px solid #1e293b;">')
-                html_parts.append(f'<td style="padding:10px; font-weight:bold;"><a href="https://in.tradingview.com/chart/?symbol=NSE:{sym_display}" target="_blank" style="color:#ffffff; text-decoration:none;">{sym_display}</a></td>')
+                html_parts.append(f'<td style="padding:10px; text-align:center; color:#fbbf24; font-weight:bold;">#{rank_idx}</td>')
+                html_parts.append(f'<td style="padding:10px; font-weight:bold;"><a href="https://in.tradingview.com/chart/?symbol=NSE:{sym_display}" target="_blank" style="color:#38bdf8; text-decoration:none;">{sym_display}</a></td>')
+                html_parts.append(f'<td style="padding:10px; text-align:right; color:#e2e8f0;">₹{cmp_v:,.2f}</td>')
                 html_parts.append(f'<td style="padding:10px; color:{stg_col}; font-weight:bold; font-size:13px;">{stg_lbl}</td>')
                 html_parts.append(f'<td style="padding:10px; color:{tmpl_col}; font-weight:bold; font-size:13px;">{tmpl}</td>')
+                html_parts.append(f'<td style="padding:10px; text-align:right; color:{ret_col}; font-weight:bold;">{sret_pct:+.1f}%</td>')
+                html_parts.append(f'<td style="padding:10px; text-align:right; color:#cbd5e1;">{from_52h:+.1f}%</td>')
+                html_parts.append(f'<td style="padding:10px; text-align:right; color:#00e676;">+{from_52l:.1f}%</td>')
                 html_parts.append('</tr>')
                 
             html_parts.append("</tbody></table>")
