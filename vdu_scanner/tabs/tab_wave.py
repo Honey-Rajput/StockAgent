@@ -377,6 +377,7 @@ The **WaveTrend oscillator** (popularized by LazyBear) is an institutional-grade
                 "📈 Above 20 SMA Only",
                 "🛡️ Above 50 SMA Only"
             ],
+            index=1,  # Default: Buy Signals Only
             key="wt_signal_filter_sel"
         )
     with f2:

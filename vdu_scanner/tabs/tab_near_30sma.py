@@ -87,13 +87,28 @@ def render():
         except Exception as e:
             pass
             
-    tf_near30 = st.selectbox("Select Timeframe", ["Daily", "Weekly", "Monthly"], key="tf_near30")
+    n_col1, n_col2 = st.columns([2, 3])
+    with n_col1:
+        tf_near30 = st.selectbox("Select Timeframe", ["Daily", "Weekly", "Monthly"], key="tf_near30")
+    with n_col2:
+        st.write("")
+        near30_quality = st.checkbox("⭐ Quality Filter (0–2% above 30 SMA, RSI ≥ 45)", value=True, key="near30_quality_chk")
     if tf_near30 == "Daily":
         results = st.session_state.get('near_30sma_results', [])
     elif tf_near30 == "Weekly":
         results = st.session_state.get('near_30sma_weekly_results', [])
     else:
         results = st.session_state.get('near_30sma_monthly_results', [])
+
+    if results and near30_quality:
+        results = [
+            r for r in results
+            if 0.0 <= float(r.get('dist_pct') or 99.0) <= 2.0
+            and (float(r.get('rsi') or 0.0) == 0.0 or float(r.get('rsi') or 0.0) >= 45.0)
+        ]
+    _max_cmp_n30 = float(st.session_state.get("global_max_cmp", 0))
+    if results and _max_cmp_n30 > 0:
+        results = [r for r in results if float(r.get('cmp') or 0.0) <= _max_cmp_n30]
 
     if results:
         df_res = pd.DataFrame(results)

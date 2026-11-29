@@ -74,9 +74,12 @@ def render():
         rw_today_str = get_market_date(for_display=True)
 
         # Settings
-        rw_col1, _ = st.columns(2)
+        rw_col1, rw_col2 = st.columns(2)
         with rw_col1:
             rw_rsi_thresh = st.slider("RSI Threshold (Oversold)", min_value=20.0, max_value=45.0, value=35.0, step=1.0, key="rw_rsi_thresh_v2")
+        with rw_col2:
+            st.write("")
+            rw_quality_only = st.checkbox("⭐ High / Medium Confidence Only (Exclude Low)", value=True, key="rw_quality_only_chk")
 
         # Load from DB cache instantly (today first, then fallback to most recent support scan date)
         rw_res = database.get_rsi_oversold(rw_today_str, rsi_threshold=rw_rsi_thresh)
@@ -86,6 +89,11 @@ def render():
                 rw_res = database.get_rsi_oversold(latest_d, rsi_threshold=rw_rsi_thresh)
         st.session_state.rsi_oversold_results = rw_res or []
         rw_data = st.session_state.get('rsi_oversold_results', [])
+        if rw_data and rw_quality_only:
+            rw_data = [r for r in rw_data if "low" not in str(r.get('confidence') or 'Medium').lower()]
+        _max_cmp_rw = float(st.session_state.get("global_max_cmp", 0))
+        if rw_data and _max_cmp_rw > 0:
+            rw_data = [r for r in rw_data if float(r.get('cmp') or 0.0) <= _max_cmp_rw]
 
         # Metrics
         rw_m1, rw_m2, rw_m3 = st.columns(3)

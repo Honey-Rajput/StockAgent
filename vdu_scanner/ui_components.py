@@ -383,8 +383,8 @@ def render_unified_strategy_table(results_list: list, strategy_type: str, key_pr
         active_col = default_col
         active_dir = "desc" if active_col != "Symbol" else "asc"
 
-    # Optional Quick Filter for Entry Timing / 10 Rules + Max Price
-    f_col1, f_col2, _ = st.columns([3, 2, 5])
+    # Optional Quick Filter for Entry Timing / 10 Rules + Quality Tier + Max Price
+    f_col1, f_col2, f_col3, _ = st.columns([3, 2.5, 2, 2.5])
     with f_col1:
         entry_filter_val = st.selectbox(
             "🎯 Filter by Entry Timing (10 Rules):",
@@ -398,6 +398,17 @@ def render_unified_strategy_table(results_list: list, strategy_type: str, key_pr
             key=f"{key_prefix}_rule_filter_sel",
         )
     with f_col2:
+        quality_filter_val = st.selectbox(
+            "⭐ Quality Filter:",
+            [
+                "🔥 Quality Only (Exclude Low)",
+                "💎 High Conviction Only",
+                "All Setups (Include Low)",
+            ],
+            index=0,
+            key=f"{key_prefix}_quality_filter_sel",
+        )
+    with f_col3:
         max_cmp_val = st.number_input(
             "💰 Max Price (₹, 0=All):",
             min_value=0,
@@ -414,6 +425,18 @@ def render_unified_strategy_table(results_list: list, strategy_type: str, key_pr
         display_results = [r for r in results_list if not evaluate_entry_rules(r).get("is_extended")]
     else:
         display_results = results_list
+
+    if "Quality Only" in quality_filter_val:
+        display_results = [
+            r for r in display_results
+            if "low" not in str(r.get("confidence") or "Medium").lower()
+        ]
+    elif "High Conviction" in quality_filter_val:
+        display_results = [
+            r for r in display_results
+            if "high" in str(r.get("confidence") or "").lower()
+            or float(r.get("score") or r.get("signal_strength") or 0.0) >= 75.0
+        ]
 
     if max_cmp_val > 0:
         display_results = [r for r in display_results if float(r.get("cmp") or 0.0) <= float(max_cmp_val)]

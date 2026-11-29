@@ -407,7 +407,7 @@ In classical **Dow Theory** and modern **Price Action / Smart Money Concepts (SM
                 "⭐⭐ Strong (Score≥55 + ADX≥20)",
                 "⭐ All Uptrends",
             ],
-            index=1,
+            index=0,  # Default: Institutional tier only
             key="hh_hl_quality_tier"
         )
     with f_col2:

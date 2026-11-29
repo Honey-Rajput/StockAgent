@@ -314,16 +314,22 @@ def render():
     # ─────────────────────────────────────────────────────────────────────────
     f_col1, f_col2, f_col3, f_col4 = st.columns([3, 2, 2, 3])
     with f_col1:
+        actionable_cnt = sum(
+            1 for r in vpa_data
+            if (r.get('pva') or classify_pva(r.get('day_change_pct', 0.0), r.get('vol_ratio_5d', 1.0), r.get('vol_rising'))).get('signal') in ('Bullish', 'Watch')
+            and r.get('blast_score', 0) >= 55
+        )
         signal_filter_options = [
-            f"All ({len(vpa_data)})",
+            f"🔥 Actionable (Bullish/Watch + Blast≥55) ({actionable_cnt})",
             f"🟢 Bullish ({pva_counts.get('Bullish', 0)})",
             f"🔵 Watch ({pva_counts.get('Watch', 0)})",
             f"🟡 Caution ({pva_counts.get('Caution', 0)})",
             f"⚪ Neutral ({pva_counts.get('Neutral', 0)})",
             f"🟣 Watch reversal ({pva_counts.get('Watch reversal', 0)})",
-            f"🔴 Bearish ({pva_counts.get('Bearish', 0)})"
+            f"🔴 Bearish ({pva_counts.get('Bearish', 0)})",
+            f"All ({len(vpa_data)})",
         ]
-        chosen_filter = st.selectbox("Filter by Market Regime:", signal_filter_options, key="tab_pva_cond_sel")
+        chosen_filter = st.selectbox("Filter by Market Regime:", signal_filter_options, index=0, key="tab_pva_cond_sel")
     with f_col2:
         trend_tf = st.selectbox(
             "📅 Minor/Mid/Major Timeframe:",
@@ -337,24 +343,29 @@ def render():
         pva_search = st.text_input("🔍 Search Stock Symbol:", "", key="tab_pva_sym_search", placeholder="e.g. RELIANCE, TCS...")
 
     # Filter logic
+    actionable_only = "Actionable" in chosen_filter
     selected_sig_name = None
-    if "Bullish" in chosen_filter:
-        selected_sig_name = "Bullish"
-    elif "Watch reversal" in chosen_filter:
-        selected_sig_name = "Watch reversal"
-    elif "Watch" in chosen_filter:
-        selected_sig_name = "Watch"
-    elif "Caution" in chosen_filter:
-        selected_sig_name = "Caution"
-    elif "Neutral" in chosen_filter:
-        selected_sig_name = "Neutral"
-    elif "Bearish" in chosen_filter:
-        selected_sig_name = "Bearish"
+    if not actionable_only:
+        if "Bullish" in chosen_filter:
+            selected_sig_name = "Bullish"
+        elif "Watch reversal" in chosen_filter:
+            selected_sig_name = "Watch reversal"
+        elif "Watch" in chosen_filter:
+            selected_sig_name = "Watch"
+        elif "Caution" in chosen_filter:
+            selected_sig_name = "Caution"
+        elif "Neutral" in chosen_filter:
+            selected_sig_name = "Neutral"
+        elif "Bearish" in chosen_filter:
+            selected_sig_name = "Bearish"
 
     filtered_stocks = []
     for r in vpa_data:
         pva = r.get('pva') or classify_pva(r.get('day_change_pct', 0.0), r.get('vol_ratio_5d', 1.0), r.get('vol_rising'))
-        if selected_sig_name and pva['signal'] != selected_sig_name:
+        if actionable_only:
+            if pva['signal'] not in ('Bullish', 'Watch') or r.get('blast_score', 0) < 55:
+                continue
+        elif selected_sig_name and pva['signal'] != selected_sig_name:
             continue
         if pva_search and pva_search.strip().upper() not in r.get('symbol', '').upper():
             continue

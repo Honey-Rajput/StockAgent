@@ -147,8 +147,8 @@ def scan_stock(
     if pd.isna(dry_avg_vol) or dry_avg_vol <= 0:
         return None
         
-    # Dryness check vs true baseline
-    if dry_avg_vol > (0.95 * baseline_avg_vol):
+    # Dryness check vs true baseline — tightened to 80% for quality setups
+    if dry_avg_vol > (0.80 * baseline_avg_vol):
         return None
         
     # Price contraction between 3% and 35% (standard base depth)
@@ -1793,6 +1793,15 @@ def scan_vpa_trend(symbol: str, df: pd.DataFrame, indicators: dict = None) -> di
             confidence = "Medium"
         else:
             confidence = "Low"
+
+        # Quality gate: only return high-quality VPA setups (score >= 65 AND above 200 SMA)
+        if score < 65:
+            return None
+        cmp = float(df['Close'].iloc[-1])
+        if len(df) >= 200:
+            sma200_check = float(df['Close'].rolling(200).mean().iloc[-1])
+            if not pd.isna(sma200_check) and cmp < sma200_check:
+                return None
             
         cmp = float(df['Close'].iloc[-1])
         prev_close = float(df['Close'].iloc[-2]) if len(df) >= 2 else cmp
@@ -1829,8 +1838,8 @@ def scan_vpa_ma_squeeze(
     symbol: str,
     df: pd.DataFrame,
     indicators: dict = None,
-    max_ma_gap_pct: float = 6.0,
-    max_cmp_ext_pct: float = 4.0,
+    max_ma_gap_pct: float = 3.5,
+    max_cmp_ext_pct: float = 3.0,
     min_bars: int = 200,
 ) -> dict | None:
     """
@@ -1838,10 +1847,10 @@ def scan_vpa_ma_squeeze(
     and the 10, 21, and 50 SMA are tightly clustered (< max_ma_gap_pct%).
 
     Args:
-        max_ma_gap_pct  : Max allowed % gap between the 10/21/50 SMAs (default 6%).
+        max_ma_gap_pct  : Max allowed % gap between the 10/21/50 SMAs (tightened to 3.5%).
                           Lower = tighter squeeze. Try 3–8%.
         max_cmp_ext_pct : Max % CMP is allowed above the highest SMA before stock is
-                          considered "already running" (default 4%). Try 2–8%.
+                          considered "already running" (tightened to 3%). Try 2–8%.
         min_bars        : Minimum historical bars required (default 200).
     """
     if df is None or len(df) < min_bars:
@@ -2712,7 +2721,7 @@ def scan_bb_squeeze(symbol: str, df_daily: pd.DataFrame, df_weekly: pd.DataFrame
     except Exception:
         return None
 
-def scan_ema_support(symbol: str, df: pd.DataFrame, max_dist_9ema: float = 3.0, max_dist_21ema: float = 5.0) -> dict | None:
+def scan_ema_support(symbol: str, df: pd.DataFrame, max_dist_9ema: float = 2.0, max_dist_21ema: float = 3.0) -> dict | None:
     if df is None or len(df) < 22:
         return None
     if 'RSI' not in df.columns:
@@ -2725,7 +2734,13 @@ def scan_ema_support(symbol: str, df: pd.DataFrame, max_dist_9ema: float = 3.0, 
         cmp = float(df['Close'].iloc[-1])
         if cmp < 100:
             return None
-        
+
+        # Quality gate: must be above 200 SMA (uptrend only)
+        if len(df) >= 200:
+            sma200_check = float(df['Close'].rolling(200).mean().iloc[-1])
+            if not pd.isna(sma200_check) and cmp < sma200_check:
+                return None
+
         ema9 = df['Close'].ewm(span=9, adjust=False).mean()
         ema21 = df['Close'].ewm(span=21, adjust=False).mean()
         today_ema9 = float(ema9.iloc[-1])
@@ -2904,8 +2919,14 @@ def scan_near_30sma(symbol: str, df: pd.DataFrame, max_dist_pct: float = 3.0) ->
             
         # Condition: Price must be above SMA30, but not more than 3% above it
         dist_pct = ((today_close - today_sma30) / today_sma30) * 100.0
-        
+
         if 0 <= dist_pct <= max_dist_pct:
+            # Quality gate: must be above 200 SMA (confirmed uptrend)
+            if len(df_copy) >= 200:
+                sma200_val = float(df_copy['Close'].rolling(200).mean().iloc[-1])
+                if not pd.isna(sma200_val) and today_close < sma200_val:
+                    return None
+
             today_vol = int(df_copy['Volume'].iloc[-1])
             prev_close = df_copy['Close'].iloc[-2] if len(df_copy) >= 2 else today_close
             day_change_pct = ((today_close - prev_close) / prev_close) * 100.0

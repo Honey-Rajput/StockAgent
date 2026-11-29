@@ -163,6 +163,13 @@ def render():
         sup_data = st.session_state.get('support_rsi_results', [])
         sup_scan_date = st.session_state.get('support_rsi_scan_date', today_str)
 
+        sup_quality_only = st.checkbox("⭐ High / Medium Confidence Only (Exclude Low)", value=True, key="sup_quality_only_chk")
+        if sup_data and sup_quality_only:
+            sup_data = [r for r in sup_data if "low" not in str(r.get('confidence') or 'Medium').lower()]
+        _max_cmp_sup = float(st.session_state.get("global_max_cmp", 0))
+        if sup_data and _max_cmp_sup > 0:
+            sup_data = [r for r in sup_data if float(r.get('cmp') or 0.0) <= _max_cmp_sup]
+
         # Show info if displaying older results
         if sup_data and sup_scan_date != today_str:
             st.info(f"📅 Showing last scan results from **{sup_scan_date}**. Click '🔍 Run Support Bounce Scan' to refresh with today's data.")

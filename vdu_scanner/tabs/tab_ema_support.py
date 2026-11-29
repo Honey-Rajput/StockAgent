@@ -89,6 +89,14 @@ def render():
         
     if st.session_state.get('ema_support_results') is not None:
         ema_list = st.session_state.ema_support_results
+
+        # Tightened display quality gate: keep only tight EMA proximity (-0.5% to 2% for 9 EMA or 3% for 21 EMA)
+        ema_list = [
+            r for r in ema_list
+            if (-0.5 <= float(r.get('dist_9ema') or 99.0) <= 2.0)
+            or (-0.5 <= float(r.get('dist_21ema') or 99.0) <= 3.0)
+            or bool(r.get('crossover'))
+        ]
         
         # Apply Universe Filter
         if "ALL NSE" not in st.session_state.get('universe_selection', 'Top 1000 NSE Stocks (By Market Cap)').upper() and len(ema_list) > 0:

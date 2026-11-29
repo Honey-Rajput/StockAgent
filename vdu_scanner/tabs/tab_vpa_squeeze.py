@@ -64,17 +64,17 @@ def render():
         with p1:
             ma_gap_pct = st.number_input(
                 "📐 Max MA Compression Gap (%)",
-                min_value=1.0, max_value=20.0, value=6.0, step=0.5,
+                min_value=1.0, max_value=20.0, value=3.5, step=0.5,
                 help="Maximum % gap allowed between the 10, 21 and 50 SMAs. "
-                     "Lower = tighter squeeze. Default 6%. Try 3–4% for very tight coils.",
+                     "Lower = tighter squeeze. Default 3.5% for tight institutional coils.",
                 key="vpa_sq_ma_gap"
             )
         with p2:
             cmp_ext_pct = st.number_input(
                 "🚀 Max CMP Extension above MA (%)",
-                min_value=0.5, max_value=15.0, value=4.0, step=0.5,
+                min_value=0.5, max_value=15.0, value=3.0, step=0.5,
                 help="If CMP is more than this % above the highest SMA, the stock is considered "
-                     "'already running' and is excluded. Default 4%.",
+                     "'already running' and is excluded. Default 3%.",
                 key="vpa_sq_cmp_ext"
             )
         with p3:
@@ -182,7 +182,7 @@ def render():
                 st.error(f"Error running scan: {e}")
 
     st.markdown("---")
-    r1, r2, r3 = st.columns([2, 2, 3])
+    r1, r2, r3, r4 = st.columns([2, 2, 2, 3])
     with r1:
         tf_vpa_sq = st.selectbox("📅 Timeframe", ["Daily", "Weekly", "Monthly"], key="tf_vpa_sq")
     with r2:
@@ -192,6 +192,8 @@ def render():
             key="vpa_sq_sort"
         )
     with r3:
+        min_rsi_sq = st.number_input("Min RSI (Momentum):", min_value=0, max_value=80, value=45, step=5, key="vpa_sq_min_rsi")
+    with r4:
         search_vpa_sq = st.text_input("🔍 Search Symbol", "", placeholder="e.g. INFY, RELIANCE...", key="vpa_sq_search").strip().upper()
 
     if tf_vpa_sq == "Daily":
@@ -201,7 +203,12 @@ def render():
     else:
         display_results = st.session_state.get('vpa_squeeze_monthly_results', [])
 
-    # Apply symbol search + global max price
+    # Apply compression gap + RSI quality gate + symbol search + global max price
+    display_results = [
+        r for r in display_results
+        if float(r.get('ma_gap_pct') or 0.0) <= float(ma_gap_pct)
+        and (float(r.get('rsi') or 0.0) == 0.0 or float(r.get('rsi') or 0.0) >= float(min_rsi_sq))
+    ]
     if search_vpa_sq:
         display_results = [r for r in display_results if search_vpa_sq in str(r.get('symbol', '')).upper()]
     _max_cmp_sq = float(st.session_state.get("global_max_cmp", 0))

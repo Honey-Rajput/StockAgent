@@ -415,7 +415,7 @@ def render():
     # ─────────────────────────────────────────────────────────────────────────
     # SECTION 1: 🔥 BLAST WATCHLIST
     # ─────────────────────────────────────────────────────────────────────────
-    blast_stocks = [r for r in vpa_data if r.get('blast_score', 0) >= 55]
+    blast_stocks = [r for r in vpa_data if r.get('blast_score', 0) >= 60]
     blast_stocks = sorted(blast_stocks, key=lambda x: x.get('blast_score', 0), reverse=True)
 
     st.markdown("---")
@@ -423,13 +423,13 @@ def render():
         f"<h3 style='color:#ff4444; margin-bottom:4px;'>🔥 Blast Watchlist — Stocks Prime to Shoot in Coming Days</h3>"
         "<p style='font-size:0.85rem; color:#94a3b8; margin-top:0;'>"
         f"Selected using multi-timeframe trend alignment, institutional volume surge, and explosive RWI momentum. "
-        f"<b style='color:#ff9900;'>{len(blast_stocks)} stocks</b> qualify with Blast Score ≥ 55/100."
+        f"<b style='color:#ff9900;'>{len(blast_stocks)} stocks</b> qualify with Blast Score ≥ 60/100."
         "</p>",
         unsafe_allow_html=True
     )
 
     if not blast_stocks:
-        st.info("🔍 No blast setups meeting threshold (≥55) in the current dataset. Run a fresh VPA scan to evaluate latest candles.")
+        st.info("🔍 No blast setups meeting threshold (≥60) in the current dataset. Run a fresh VPA scan to evaluate latest candles.")
     else:
         bc1, bc2, bc3, bc4 = st.columns(4)
         blast_tier = [r for r in blast_stocks if r.get('blast_score', 0) >= 75]
@@ -616,40 +616,51 @@ def render():
     # Filter controls for matrix
     f_col1, f_col2, f_col3 = st.columns([3, 3, 4])
     with f_col1:
+        vpa_actionable_cnt = sum(
+            1 for r in vpa_data
+            if (r.get('pva') or classify_pva(r.get('day_change_pct', 0.0), r.get('vol_ratio_5d', 1.0), r.get('vol_rising'))).get('signal') in ('Bullish', 'Watch')
+            and r.get('blast_score', 0) >= 55
+        )
         signal_filter_options = [
-            f"All ({len(vpa_data)})",
+            f"🔥 Actionable (Bullish/Watch + Blast≥55) ({vpa_actionable_cnt})",
             f"🟢 Bullish ({pva_counts.get('Bullish', 0)})",
             f"🔵 Watch ({pva_counts.get('Watch', 0)})",
             f"🟡 Caution ({pva_counts.get('Caution', 0)})",
             f"⚪ Neutral ({pva_counts.get('Neutral', 0)})",
             f"🟣 Watch reversal ({pva_counts.get('Watch reversal', 0)})",
-            f"🔴 Bearish ({pva_counts.get('Bearish', 0)})"
+            f"🔴 Bearish ({pva_counts.get('Bearish', 0)})",
+            f"All ({len(vpa_data)})",
         ]
-        chosen_filter = st.selectbox("Filter by Condition", signal_filter_options, key="pva_signal_filter_sel")
+        chosen_filter = st.selectbox("Filter by Condition", signal_filter_options, index=0, key="pva_signal_filter_sel")
     with f_col2:
         pva_sort = st.selectbox("Sort Matrix By", ["Blast Score ↓", "Volume Ratio ↓", "Change % ↓", "CMP ↑"], key="pva_matrix_sort_sel")
     with f_col3:
         pva_search = st.text_input("🔍 Search Stock Symbol", "", key="pva_sym_search_input", placeholder="e.g. RELIANCE, TCS...")
 
     # Filter logic
+    vpa_actionable_only = "Actionable" in chosen_filter
     selected_sig_name = None
-    if "Bullish" in chosen_filter:
-        selected_sig_name = "Bullish"
-    elif "Watch reversal" in chosen_filter:
-        selected_sig_name = "Watch reversal"
-    elif "Watch" in chosen_filter:
-        selected_sig_name = "Watch"
-    elif "Caution" in chosen_filter:
-        selected_sig_name = "Caution"
-    elif "Neutral" in chosen_filter:
-        selected_sig_name = "Neutral"
-    elif "Bearish" in chosen_filter:
-        selected_sig_name = "Bearish"
+    if not vpa_actionable_only:
+        if "Bullish" in chosen_filter:
+            selected_sig_name = "Bullish"
+        elif "Watch reversal" in chosen_filter:
+            selected_sig_name = "Watch reversal"
+        elif "Watch" in chosen_filter:
+            selected_sig_name = "Watch"
+        elif "Caution" in chosen_filter:
+            selected_sig_name = "Caution"
+        elif "Neutral" in chosen_filter:
+            selected_sig_name = "Neutral"
+        elif "Bearish" in chosen_filter:
+            selected_sig_name = "Bearish"
 
     filtered_pva_stocks = []
     for r in vpa_data:
         pva = r.get('pva') or classify_pva(r.get('day_change_pct', 0.0), r.get('vol_ratio_5d', 1.0), r.get('vol_rising'))
-        if selected_sig_name and pva['signal'] != selected_sig_name:
+        if vpa_actionable_only:
+            if pva['signal'] not in ('Bullish', 'Watch') or r.get('blast_score', 0) < 55:
+                continue
+        elif selected_sig_name and pva['signal'] != selected_sig_name:
             continue
         if pva_search and pva_search.strip().upper() not in r.get('symbol', '').upper():
             continue
@@ -778,9 +789,9 @@ def render():
     with ctrl1:
         selected_tf = st.selectbox("Timeframe", ["Daily", "Weekly", "Monthly"], key="vpa_tf_select")
     with ctrl2:
-        only_buy_signals = st.checkbox("🟢 Buy Signals Only", value=False)
+        only_buy_signals = st.checkbox("🟢 Buy Signals Only", value=True)
     with ctrl3:
-        min_blast = st.slider("Min Blast Score", min_value=0, max_value=100, value=0, step=5,
+        min_blast = st.slider("Min Blast Score", min_value=0, max_value=100, value=55, step=5,
                                help="Filter to show only stocks with Blast Score ≥ this value")
 
     sort_col, _ = st.columns([3, 7])

@@ -179,6 +179,24 @@ def render():
                 sa_list = [r for r in sa_list if r['symbol'] in valid_set]
                 
         if len(sa_list) > 0:
+            sa_col1, sa_col2 = st.columns([3, 7])
+            with sa_col1:
+                sa_stage_filter = st.selectbox(
+                    "🎯 Filter Stage:",
+                    ["Stage 2 Only (Score ≥ 7/8)", "Stage 2 Elite (8/8 Only)", "All Stages (1-4)"],
+                    index=0,
+                    key="sa_stage_filter_sel"
+                )
+            if "8/8" in sa_stage_filter:
+                sa_list = [r for r in sa_list if r.get('stage') == 2 and int(r.get('score') or 0) >= 8]
+            elif "Stage 2 Only" in sa_stage_filter:
+                sa_list = [r for r in sa_list if r.get('stage') == 2 and int(r.get('score') or 0) >= 7]
+
+            _max_cmp_sa = float(st.session_state.get("global_max_cmp", 0))
+            if _max_cmp_sa > 0:
+                sa_list = [r for r in sa_list if float(r.get('cmp') or 0.0) <= _max_cmp_sa]
+
+        if len(sa_list) > 0:
             st.markdown(f"### 📊 Stage Analysis Setups ({len(sa_list)} stocks)")
             
             # Excel Download button
