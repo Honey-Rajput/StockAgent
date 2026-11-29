@@ -280,7 +280,7 @@ def render():
             
         df_vp = pd.DataFrame(vp_export)
         
-        # Trend Filter Controls
+        # Trend & Zone Filter Controls
         col_f1, col_f2 = st.columns([5, 5])
         trend_filter = col_f1.radio(
             "Filter by Trend:",
@@ -289,9 +289,22 @@ def render():
             horizontal=True,
             help="Filters out stocks in a downtrend so you avoid buying falling knives."
         )
-        
+        zone_filter = col_f2.selectbox(
+            "🎯 Filter by Zone:",
+            ["✅ Buy Zone Only (Can Buy)", "⏳ Buy + Hold Zones", "All Zones (638+)"],
+            index=0,
+            key="vp_zone_filter_sel",
+            help="Show only stocks near VAL support ('Can Buy') instead of extended or resistance stocks."
+        )
+
         if trend_filter == "🟢 Uptrend Only (Exclude Downtrend)" and not df_vp.empty and 'Trend' in df_vp.columns:
             df_vp = df_vp[df_vp['Trend'] != '🔴 Downtrend'].copy()
+
+        _max_cmp_vp = float(st.session_state.get("global_max_cmp", 0))
+        if _max_cmp_vp > 0 and not df_vp.empty and 'CMP' in df_vp.columns:
+            df_vp = df_vp[df_vp['CMP'].astype(float) <= _max_cmp_vp].copy()
+
+        if not df_vp.empty:
             df_vp['Rank'] = range(1, len(df_vp) + 1)
         
         # Summary Metrics
@@ -333,6 +346,22 @@ def render():
         
         with tab_all:
             disp_vp = df_vp.copy()
+            if "Buy Zone Only" in zone_filter and not disp_vp.empty:
+                disp_vp = disp_vp[
+                    (disp_vp['D Zone'] == '✅ Can Buy (Near Support)')
+                    | (disp_vp['W Zone'] == '✅ Can Buy (Near Support)')
+                    | (disp_vp['M Zone'] == '✅ Can Buy (Near Support)')
+                ].copy()
+            elif "Buy + Hold" in zone_filter and not disp_vp.empty:
+                _ok_zones = {'✅ Can Buy (Near Support)', '⏳ Hold (Moving to Target)'}
+                disp_vp = disp_vp[
+                    disp_vp['D Zone'].isin(_ok_zones)
+                    | disp_vp['W Zone'].isin(_ok_zones)
+                    | disp_vp['M Zone'].isin(_ok_zones)
+                ].copy()
+            if not disp_vp.empty:
+                disp_vp['Rank'] = range(1, len(disp_vp) + 1)
+            st.caption(f"Showing **{len(disp_vp)}** stocks ({zone_filter})")
             if 'Symbol' in disp_vp.columns:
                 disp_vp['Symbol'] = disp_vp['Symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")
             st.dataframe(disp_vp, width="stretch", hide_index=True, column_config=vp_col_config)
@@ -347,6 +376,10 @@ def render():
         
         with tab_daily:
             df_daily = df_vp[df_vp['D Zone'] != ''][daily_cols].copy()
+            if "Buy Zone Only" in zone_filter:
+                df_daily = df_daily[df_daily['D Zone'] == '✅ Can Buy (Near Support)']
+            elif "Buy + Hold" in zone_filter:
+                df_daily = df_daily[df_daily['D Zone'].isin({'✅ Can Buy (Near Support)', '⏳ Hold (Moving to Target)'})]
             df_daily = df_daily.sort_values('D VA%', ascending=True)
             df_daily['Rank'] = range(1, len(df_daily) + 1)
             
@@ -368,6 +401,10 @@ def render():
         
         with tab_weekly:
             df_weekly = df_vp[df_vp['W Zone'] != ''][weekly_cols].copy()
+            if "Buy Zone Only" in zone_filter:
+                df_weekly = df_weekly[df_weekly['W Zone'] == '✅ Can Buy (Near Support)']
+            elif "Buy + Hold" in zone_filter:
+                df_weekly = df_weekly[df_weekly['W Zone'].isin({'✅ Can Buy (Near Support)', '⏳ Hold (Moving to Target)'})]
             df_weekly = df_weekly.sort_values('W VA%', ascending=True)
             df_weekly['Rank'] = range(1, len(df_weekly) + 1)
             
@@ -389,6 +426,10 @@ def render():
         
         with tab_monthly:
             df_monthly = df_vp[df_vp['M Zone'] != ''][monthly_cols].copy()
+            if "Buy Zone Only" in zone_filter:
+                df_monthly = df_monthly[df_monthly['M Zone'] == '✅ Can Buy (Near Support)']
+            elif "Buy + Hold" in zone_filter:
+                df_monthly = df_monthly[df_monthly['M Zone'].isin({'✅ Can Buy (Near Support)', '⏳ Hold (Moving to Target)'})]
             df_monthly = df_monthly.sort_values('M VA%', ascending=True)
             df_monthly['Rank'] = range(1, len(df_monthly) + 1)
             
