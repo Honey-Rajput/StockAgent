@@ -172,6 +172,8 @@ def render():
             key="atlas_tv_btn",
         )
 
+    from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
+    atlas_nitin = get_nitin_metrics_map([r["symbol"] for r in disp])
     rows_html = []
     for idx, r in enumerate(disp, 1):
         sym = r["symbol"]
@@ -199,6 +201,7 @@ def render():
             f'<td style="padding:8px;text-align:center;color:#00e676;font-weight:700;">{r.get("days_above_50ma", 0)}/50</td>'
             f'<td style="padding:8px;text-align:center;font-size:0.76rem;">{r.get("extension_label", "—")}</td>'
             f'<td style="padding:8px;text-align:center;color:#94a3b8;">{r["vol_ratio"]:.2f}x</td>'
+            f'{format_nitin_cells_html(atlas_nitin.get(sym, {}))}'
             f'</tr>'
         )
 
@@ -219,6 +222,10 @@ def render():
         '<th style="padding:10px 8px;text-align:center;">50MA (50d)</th>'
         '<th style="padding:10px 8px;text-align:center;">50MA Ext</th>'
         '<th style="padding:10px 8px;text-align:center;">Vol Ratio</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#00e676;">Pocket Pivot</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#fbbf24;">Burst</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#c084fc;">Dots 15d</th>'
+        '<th style="padding:10px 8px;text-align:center;">ADR% / Sqz</th>'
         '</tr></thead>'
         f'<tbody>{"".join(rows_html)}</tbody>'
         '</table></div>',

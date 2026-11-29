@@ -109,6 +109,8 @@ def render():
             st.info("No RSI Oversold results found. Run **🛡️ Support** scan first to populate data, or increase the RSI threshold.")
         else:
             # Build table
+            from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
+            rw_nitin = get_nitin_metrics_map([r.get('symbol', '') for r in rw_data])
             rw_rows_html = []
             for idx, r in enumerate(rw_data, 1):
                 sym = r.get('symbol', '')
@@ -148,6 +150,7 @@ def render():
                     f'<td style="padding:10px 12px;">{conf_badge}</td>'
                     f'<td style="padding:10px 12px; color:{sc_color}; font-weight:600;">{sc:.1f}</td>'
                     f'<td style="padding:10px 12px; color:#94a3b8; text-align:right;">{vol:,}</td>'
+                    f'{format_nitin_cells_html(rw_nitin.get(sym.replace(".NS", "").upper(), {}))}'
                     f'</tr>'
                 )
                 rw_rows_html.append(row)
@@ -178,6 +181,10 @@ def render():
                 f'<th style="padding:8px 12px;">Confidence</th>'
                 f'<th style="padding:8px 12px; color:#ce93d8;">Score</th>'
                 f'<th style="padding:8px 12px; text-align:right;">Volume</th>'
+                f'<th style="padding:8px 12px; color:#00e676; text-align:center;">Pocket Pivot</th>'
+                f'<th style="padding:8px 12px; color:#fbbf24; text-align:center;">Burst</th>'
+                f'<th style="padding:8px 12px; color:#c084fc; text-align:center;">Dots 15d</th>'
+                f'<th style="padding:8px 12px; color:#38bdf8; text-align:center;">ADR% / Sqz</th>'
                 f'</tr>'
                 f'</thead>'
                 f'<tbody>{rw_table_body}</tbody>'

@@ -191,6 +191,8 @@ def render():
 
         else:
             # Build table
+            from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
+            sup_nitin = get_nitin_metrics_map([r.get('symbol', '') for r in sup_data])
             rows_html = []
             for idx, r in enumerate(sup_data, 1):
                 sym = r.get('symbol', '')
@@ -236,6 +238,7 @@ def render():
                     f'<td style="padding:10px 12px; color:#ce93d8; font-weight:600;">{sc:.1f}</td>'
                     f'<td style="padding:10px 12px;">{sma_html}</td>'
                     f'<td style="padding:10px 12px; color:#94a3b8; text-align:right;">{vol:,}</td>'
+                    f'{format_nitin_cells_html(sup_nitin.get(sym.replace(".NS", "").upper(), {}))}'
                     f'</tr>'
                 )
                 rows_html.append(row)
@@ -267,6 +270,10 @@ def render():
                 f'<th style="padding:8px 12px; color:#ce93d8;">Score</th>'
                 f'<th style="padding:8px 12px;">Above SMA</th>'
                 f'<th style="padding:8px 12px; text-align:right;">Volume</th>'
+                f'<th style="padding:8px 12px; color:#00e676; text-align:center;">Pocket Pivot</th>'
+                f'<th style="padding:8px 12px; color:#fbbf24; text-align:center;">Burst</th>'
+                f'<th style="padding:8px 12px; color:#c084fc; text-align:center;">Dots 15d</th>'
+                f'<th style="padding:8px 12px; color:#38bdf8; text-align:center;">ADR% / Sqz</th>'
                 f'</tr>'
                 f'</thead>'
                 f'<tbody>{table_body}</tbody>'

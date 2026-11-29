@@ -462,10 +462,13 @@ The **WaveTrend oscillator** (popularized by LazyBear) is an institutional-grade
         axis=1
     )
 
+    from nitin_indicators import append_nitin_df_columns
+    df_disp = append_nitin_df_columns(df_disp, symbol_col="symbol")
     st.dataframe(
         df_disp[[
             'tv_url', 'company_name', 'cmp', 'day_change_pct', 'wt_value', 'wt2_value', 'wt_diff',
-            'signal_badge', 'div_badge', 'trend_context', 'buy_price', 'exit_price', 'target_price', 'confidence'
+            'signal_badge', 'div_badge', 'trend_context', 'Pocket Pivot', 'Burst', 'Dots 15d', 'ADR%', 'Squeeze',
+            'buy_price', 'exit_price', 'target_price', 'confidence'
         ]],
         use_container_width=True,
         column_config={
