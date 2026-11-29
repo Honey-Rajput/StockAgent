@@ -147,8 +147,8 @@ def scan_stock(
     if pd.isna(dry_avg_vol) or dry_avg_vol <= 0:
         return None
         
-    # Dryness check vs true baseline — tightened to 80% for quality setups
-    if dry_avg_vol > (0.80 * baseline_avg_vol):
+    # Dryness check vs true baseline — tightened to 70% for high-conviction VDU setups
+    if dry_avg_vol > (0.70 * baseline_avg_vol):
         return None
         
     # Price contraction between 3% and 35% (standard base depth)
