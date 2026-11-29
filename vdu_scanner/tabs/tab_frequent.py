@@ -271,7 +271,8 @@ def render():
                 'Score': x['max_score']
             })
 
-        df_live = pd.DataFrame(live_rows)
+        from nitin_indicators import append_nitin_df_columns
+        df_live = append_nitin_df_columns(pd.DataFrame(live_rows), symbol_col="Symbol")
         if not df_live.empty:
             st.dataframe(
                 df_live,

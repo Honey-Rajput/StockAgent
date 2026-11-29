@@ -224,10 +224,13 @@ def render():
             
         st.markdown(f"#### 🎯 Matching Setups ({len(results)} stocks)")
         
+        from nitin_indicators import append_nitin_df_columns
+        df_res = append_nitin_df_columns(df_res, symbol_col="symbol")
         display_cols = [
             'tv_link', 'company_name', 'cmp', 'day_change_pct',
             'ma_gap_pct', 'base_range_pct', 'sma10', 'sma21', 'sma50',
-            'dist_to_200_pct', 'rsi', 'cci', 'buy_price', 'target_price', 'exit_price'
+            'dist_to_200_pct', 'rsi', 'cci', 'Pocket Pivot', 'Burst', 'Dots 15d', 'ADR%', 'Squeeze',
+            'buy_price', 'target_price', 'exit_price'
         ]
         display_cols = [c for c in display_cols if c in df_res.columns]
         

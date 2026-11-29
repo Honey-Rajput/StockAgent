@@ -324,6 +324,8 @@ def render():
     k3.metric("Avg Box Range", f"{sum(r['box_range_pct'] for r in filtered) / len(filtered):.1f}%")
     k4.metric("Avg Base Vol Dry", f"{sum(r['vol_dry_ratio'] for r in filtered) / len(filtered):.2f}x")
 
+    from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
+    mb_nitin = get_nitin_metrics_map([r["symbol"] for r in filtered])
     rows_html = []
     for idx, r in enumerate(filtered, 1):
         sym = r["symbol"]
@@ -345,6 +347,7 @@ def render():
             f'<td style="padding:9px 8px;text-align:center;color:#22d3ee;font-weight:700;">{r["vol_dry_ratio"]:.2f}x</td>'
             f'<td style="padding:9px 8px;text-align:center;color:#38bdf8;font-weight:700;">{r["today_vol_ratio"]:.2f}x</td>'
             f'<td style="padding:9px 8px;text-align:center;color:#00e676;font-weight:700;">+{r["prior_run_pct"]:.1f}%</td>'
+            f'{format_nitin_cells_html(mb_nitin.get(sym, {}))}'
             f'<td style="padding:9px 8px;text-align:right;color:#ef4444;font-weight:600;">₹{r["stop_loss"]:,.2f}</td>'
             f'<td style="padding:9px 8px;font-size:0.78rem;color:#22d3ee;">{r.get("trail_ma_label", "🛡️ 20 SMA")}</td>'
             f'<td style="padding:9px 8px;text-align:center;color:#00e676;font-weight:700;">{r.get("days_above_50ma", 0)}/50</td>'
@@ -368,6 +371,10 @@ def render():
         '<th style="padding:10px 8px;text-align:center;">Base Vol Dry</th>'
         '<th style="padding:10px 8px;text-align:center;">Today Vol</th>'
         '<th style="padding:10px 8px;text-align:center;">Prior Run</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#00e676;">Pocket Pivot</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#fbbf24;">Burst</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#c084fc;">Dots 15d</th>'
+        '<th style="padding:10px 8px;text-align:center;">ADR% / Sqz</th>'
         '<th style="padding:10px 8px;text-align:right;">Initial SL</th>'
         '<th style="padding:10px 8px;text-align:left;">Trail Stop (Ride Trend)</th>'
         '<th style="padding:10px 8px;text-align:center;">50MA (50d)</th>'

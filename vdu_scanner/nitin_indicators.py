@@ -254,3 +254,97 @@ def compute_all_nitin_metrics(df: pd.DataFrame) -> dict:
     res.update(compute_simple_range_squeeze(df))
     res.update(compute_combined_up_down_dots(df, lookback_days=15))
     return res
+
+
+def get_nitin_metrics_map(symbols: list[str]) -> dict[str, dict]:
+    """
+    Fast batch lookup for Pocket Pivot, Burst Power, Dots 15d, and ADR%/Squeeze.
+    Uses Streamlit session_state cache when available so switching tabs is instant.
+    """
+    clean_syms = list({str(s).strip().upper().replace(".NS", "") for s in symbols if str(s).strip()})
+    if not clean_syms:
+        return {}
+
+    cache = None
+    try:
+        import streamlit as st
+        if "_nitin_metrics_cache" not in st.session_state:
+            st.session_state["_nitin_metrics_cache"] = {}
+        cache = st.session_state["_nitin_metrics_cache"]
+    except Exception:
+        cache = {}
+
+    missing = [s for s in clean_syms if s not in cache]
+    if missing:
+        try:
+            from local_cache_manager import bulk_get_cached_ohlcv
+            bulk = bulk_get_cached_ohlcv(missing, "1d")
+            for s in missing:
+                df = bulk.get(s)
+                if df is not None and not df.empty:
+                    cache[s] = compute_all_nitin_metrics(df)
+                else:
+                    cache[s] = {
+                        "is_pocket_pivot": False, "pp_vol_ratio": 0.0, "pp_count_20d": 0,
+                        "burst_power": 0, "burst_tier": "🔴 Low",
+                        "adr_pct": 0.0, "is_nr7": False, "sqz_state": "—",
+                        "dot_count": 0, "up_dot_count": 0, "down_dot_count": 0,
+                    }
+        except Exception:
+            pass
+
+    return {s: cache.get(s, {}) for s in clean_syms}
+
+
+def format_nitin_cells_html(m: dict) -> str:
+    """Render 4 compact HTML <td> cells: Pocket Pivot, Burst, Dots 15d, ADR% / Sqz."""
+    if not m:
+        return (
+            '<td style="padding:8px;text-align:center;color:#64748b;">—</td>' * 4
+        )
+    pp_cell = (
+        f'<span style="color:#00e676;font-weight:800;">🔥 PP ({m.get("pp_vol_ratio", 0):.1f}x)</span>'
+        if m.get("is_pocket_pivot")
+        else f'<span style="color:#94a3b8;">{m.get("pp_count_20d", 0)} in 20d</span>'
+    )
+    bp = int(m.get("burst_power", 0))
+    bp_col = "#00e676" if bp >= 15 else ("#fbbf24" if bp >= 10 else "#ef4444")
+    d_cnt = int(m.get("dot_count", 0))
+    dot_cell = (
+        f'<span style="color:#c084fc;font-weight:800;">🟣 {d_cnt}</span>'
+        f'<div style="font-size:0.65rem;color:#94a3b8;">{m.get("up_dot_count", 0)}▲/{m.get("down_dot_count", 0)}▼</div>'
+        if d_cnt > 0 else '<span style="color:#64748b;">—</span>'
+    )
+    nr7 = ' <span style="background:rgba(245,158,11,0.2);color:#fbbf24;padding:1px 3px;border-radius:3px;font-size:0.65rem;font-weight:700;">NR7</span>' if m.get("is_nr7") else ""
+    adr_cell = f'{m.get("adr_pct", 0):.1f}%{nr7}<div style="font-size:0.66rem;color:#94a3b8;">{m.get("sqz_state", "—")}</div>'
+    return (
+        f'<td style="padding:8px;text-align:center;font-size:0.78rem;">{pp_cell}</td>'
+        f'<td style="padding:8px;text-align:center;font-weight:800;color:{bp_col};">{bp}</td>'
+        f'<td style="padding:8px;text-align:center;">{dot_cell}</td>'
+        f'<td style="padding:8px;text-align:center;font-size:0.75rem;color:#cbd5e1;">{adr_cell}</td>'
+    )
+
+
+def append_nitin_df_columns(df: pd.DataFrame, symbol_col: str = "symbol") -> pd.DataFrame:
+    """Append Pocket Pivot, Burst, Dots 15d, ADR%, and Sqz columns to a DataFrame."""
+    if df is None or df.empty or symbol_col not in df.columns:
+        return df
+    out = df.copy()
+    syms = [str(x).split("NSE:")[-1].replace(".NS", "").strip().upper() for x in out[symbol_col]]
+    nmap = get_nitin_metrics_map(syms)
+    out["Pocket Pivot"] = [
+        f"🔥 PP ({nmap.get(s, {}).get('pp_vol_ratio', 0):.1f}x)" if nmap.get(s, {}).get("is_pocket_pivot")
+        else f"{nmap.get(s, {}).get('pp_count_20d', 0)} in 20d"
+        for s in syms
+    ]
+    out["Burst"] = [int(nmap.get(s, {}).get("burst_power", 0)) for s in syms]
+    out["Dots 15d"] = [
+        f"🟣 {nmap.get(s, {}).get('dot_count', 0)}" if nmap.get(s, {}).get("dot_count", 0) > 0 else "—"
+        for s in syms
+    ]
+    out["ADR%"] = [round(float(nmap.get(s, {}).get("adr_pct", 0.0)), 1) for s in syms]
+    out["Squeeze"] = [
+        ("NR7 · " if nmap.get(s, {}).get("is_nr7") else "") + str(nmap.get(s, {}).get("sqz_state", "—"))
+        for s in syms
+    ]
+    return out

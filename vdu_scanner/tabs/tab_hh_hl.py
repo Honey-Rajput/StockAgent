@@ -541,11 +541,14 @@ In classical **Dow Theory** and modern **Price Action / Smart Money Concepts (SM
         axis=1
     )
 
+    from nitin_indicators import append_nitin_df_columns
+    df_disp = append_nitin_df_columns(df_disp, symbol_col="symbol")
     st.dataframe(
         df_disp[[
             'tv_url', 'company_name', 'setup_tag', 'cmp', 'day_change_pct',
             'uptrend_age_str', 'uptrend_start_date', 'scan_streak_badge',
             'entry', 'stop_loss', 'target1', 'target2', 'risk_pct',
+            'Pocket Pivot', 'Burst', 'Dots 15d', 'ADR%', 'Squeeze',
             'hh_count', 'hl_count', 'last_swing_high', 'last_swing_low',
             'trend_score', 'vol_ratio', 'adx', 'weekly_icon', 'ma_alignment'
         ]],

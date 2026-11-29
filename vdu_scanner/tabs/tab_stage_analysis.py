@@ -251,6 +251,8 @@ def render():
             )
             
             # HTML Table rendering
+            from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
+            sa_nitin = get_nitin_metrics_map([r.get('symbol', '') for r in display_sa])
             html_parts = []
             html_parts.append('<table class="styled-table" style="width:100%; border-collapse:collapse; background:#0D1B2A; color:white; border: 1px solid #1e293b;">')
             html_parts.append('<thead>')
@@ -263,6 +265,10 @@ def render():
             html_parts.append('<th style="padding:10px; text-align:right;">6M RETURN</th>')
             html_parts.append('<th style="padding:10px; text-align:right;">FROM 52W HIGH</th>')
             html_parts.append('<th style="padding:10px; text-align:right;">FROM 52W LOW</th>')
+            html_parts.append('<th style="padding:10px; text-align:center; color:#00e676;">POCKET PIVOT</th>')
+            html_parts.append('<th style="padding:10px; text-align:center; color:#fbbf24;">BURST</th>')
+            html_parts.append('<th style="padding:10px; text-align:center; color:#c084fc;">DOTS 15D</th>')
+            html_parts.append('<th style="padding:10px; text-align:center;">ADR% / SQZ</th>')
             html_parts.append('</tr>')
             html_parts.append('</thead>')
             html_parts.append('<tbody>')
@@ -306,6 +312,7 @@ def render():
                 html_parts.append(f'<td style="padding:10px; text-align:right; color:{ret_col}; font-weight:bold;">{sret_pct:+.1f}%</td>')
                 html_parts.append(f'<td style="padding:10px; text-align:right; color:#cbd5e1;">{from_52h:+.1f}%</td>')
                 html_parts.append(f'<td style="padding:10px; text-align:right; color:#00e676;">+{from_52l:.1f}%</td>')
+                html_parts.append(format_nitin_cells_html(sa_nitin.get(sym_display.upper(), {})))
                 html_parts.append('</tr>')
                 
             html_parts.append("</tbody></table>")

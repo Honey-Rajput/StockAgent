@@ -233,7 +233,9 @@ def render():
 
         st.markdown(f"<p style='color:#94a3b8; font-size:0.85rem;'>Showing <b>{len(df_res)}</b> matching stocks</p>", unsafe_allow_html=True)
 
-        display_cols = ['tv_url', 'company_name', 'cmp', 'day_change_pct', 'sma10', 'sma21', 'sma50', 'ma_gap_pct', 'dist_to_200_pct', 'rsi', 'cci']
+        from nitin_indicators import append_nitin_df_columns
+        df_res = append_nitin_df_columns(df_res, symbol_col="symbol")
+        display_cols = ['tv_url', 'company_name', 'cmp', 'day_change_pct', 'sma10', 'sma21', 'sma50', 'ma_gap_pct', 'dist_to_200_pct', 'rsi', 'cci', 'Pocket Pivot', 'Burst', 'Dots 15d', 'ADR%', 'Squeeze']
         # Keep only columns that actually exist (handles older cached results without the new field)
         display_cols = [c for c in display_cols if c in df_res.columns]
         st.dataframe(

@@ -10,6 +10,7 @@ import watchlist
 from data_fetcher import get_stock_sector
 from utils import get_day_change_badge_html, get_signal_badge_html
 from trading_rules import evaluate_entry_rules
+from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
 
 
 def matches_sma_timeframe_filter(record: dict, timeframe: str) -> bool:
@@ -448,7 +449,8 @@ def render_unified_strategy_table(results_list: list, strategy_type: str, key_pr
     # 3. Sort the list
     reverse_sort = (active_dir == "desc")
     sorted_list = sorted(display_results, key=sort_mapper[active_col], reverse=reverse_sort)
-    
+    nitin_map = get_nitin_metrics_map([r.get("symbol", "") for r in sorted_list])
+
     rows_html = []
     for idx, r in enumerate(sorted_list):
         buy = float(r.get('buy_price') or r.get('cmp') or 0.0)
@@ -684,6 +686,8 @@ def render_unified_strategy_table(results_list: list, strategy_type: str, key_pr
         cells.append(f'<td style="padding: 10px 12px; color: #cbd5e1; font-weight: 600;">₹{buy:,.2f}</td>')
         cells.append(f'<td style="padding: 10px 12px; color: #ef4444; font-weight: 600;">₹{sl:,.2f}</td>')
         cells.append(f'<td style="padding: 10px 12px; color: #00e676; font-weight: 600;">₹{target:,.2f}</td>')
+        _sym_clean = str(r.get("symbol", "")).strip().upper().replace(".NS", "")
+        cells.append(format_nitin_cells_html(nitin_map.get(_sym_clean, {})))
         cells.append(f'<td style="padding: 10px 12px;">{conf_badge}</td>')
         cells.append(f'<td style="padding: 10px 12px; color: #94a3b8; font-style: italic; font-size: 0.82rem; line-height: 1.4; min-width: 250px; max-width: 350px; white-space: normal !important; word-wrap: break-word;">"{clean_rec}"</td>')
         
@@ -715,8 +719,8 @@ def render_unified_strategy_table(results_list: list, strategy_type: str, key_pr
     elif strategy_type == "stage2":
         headers.extend(["Base Bottom", "Historical High", "Extension %", "7M SMA", "RSI", "CCI", "Score"])
         
-    # Append common execution columns
-    headers.extend(["Entry Timing", "Buy Range", "Stop Loss", "Swing Target", "Confidence", "Actionable Guidance & Reasoning"])
+    # Append common execution columns + Nitin/Manas metrics
+    headers.extend(["Entry Timing", "Buy Range", "Stop Loss", "Swing Target", "Pocket Pivot", "Burst", "Dots 15d", "ADR% / Sqz", "Confidence", "Actionable Guidance & Reasoning"])
     
     # Render table headers dynamically with active direction arrow indicators
     header_cols = []

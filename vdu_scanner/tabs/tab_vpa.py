@@ -470,6 +470,8 @@ def render():
             th_mid = "Mid (D/W/M)"
             th_major = "Major (D/W/M)"
 
+        from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
+        blast_nitin = get_nitin_metrics_map([r['symbol'] for r in blast_stocks[:50]])
         blast_rows = []
         for i, r in enumerate(blast_stocks[:50], 1):
             d = r['daily']
@@ -511,6 +513,7 @@ def render():
 <td style="padding:10px 8px; text-align:center;">{cell_major}</td>
 <td style="padding:10px 8px; color:{'#00e676' if vol_ratio>=1.5 else '#fbbf24' if vol_ratio>=1.0 else '#ef4444'};">{vol_ratio:.1f}x</td>
 <td style="padding:10px 8px; font-size:0.78rem; color:#94a3b8; max-width:240px;">{reasons_html}</td>
+{format_nitin_cells_html(blast_nitin.get(sym.replace('.NS', '').upper(), {}))}
 </tr>""")
 
         blast_html = f"""<div style="overflow-x:auto; margin-top:10px;">
@@ -528,6 +531,10 @@ def render():
 <th style="padding:10px 8px; color:#ff4444; text-align:center;">{th_major}</th>
 <th style="padding:10px 8px; color:#ff4444;">Vol Ratio</th>
 <th style="padding:10px 8px; color:#ff4444;">Why It May Blast</th>
+<th style="padding:10px 8px; color:#00e676; text-align:center;">Pocket Pivot</th>
+<th style="padding:10px 8px; color:#fbbf24; text-align:center;">Burst</th>
+<th style="padding:10px 8px; color:#c084fc; text-align:center;">Dots 15d</th>
+<th style="padding:10px 8px; color:#ff4444; text-align:center;">ADR% / Sqz</th>
 </tr>
 </thead>
 <tbody>

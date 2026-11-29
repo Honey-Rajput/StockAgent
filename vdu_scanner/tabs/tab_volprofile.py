@@ -345,6 +345,7 @@ def render():
         }
         
         with tab_all:
+            from nitin_indicators import append_nitin_df_columns
             disp_vp = df_vp.copy()
             if "Buy Zone Only" in zone_filter and not disp_vp.empty:
                 disp_vp = disp_vp[
@@ -361,6 +362,7 @@ def render():
                 ].copy()
             if not disp_vp.empty:
                 disp_vp['Rank'] = range(1, len(disp_vp) + 1)
+                disp_vp = append_nitin_df_columns(disp_vp, symbol_col="Symbol")
             st.caption(f"Showing **{len(disp_vp)}** stocks ({zone_filter})")
             if 'Symbol' in disp_vp.columns:
                 disp_vp['Symbol'] = disp_vp['Symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")

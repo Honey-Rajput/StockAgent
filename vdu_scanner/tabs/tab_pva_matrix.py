@@ -394,6 +394,8 @@ def render():
     # ─────────────────────────────────────────────────────────────────────────
     # 4. RENDER TABLE
     # ─────────────────────────────────────────────────────────────────────────
+    from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
+    pva_nitin = get_nitin_metrics_map([r.get('symbol', '') for r in filtered_stocks[:200]])
     pva_rows = []
     for idx, r in enumerate(filtered_stocks[:200], start=1):
         pva = r.get('pva') or classify_pva(r.get('day_change_pct', 0.0), r.get('vol_ratio_5d', 1.0), r.get('vol_rising'))
@@ -455,6 +457,7 @@ def render():
 <td style="padding:9px 8px; text-align:center;">{c_mid}</td>
 <td style="padding:9px 8px; text-align:center;">{c_major}</td>
 <td style="padding:9px 8px;">{blast_badge}</td>
+{format_nitin_cells_html(pva_nitin.get(sym.replace('.NS', '').upper(), {}))}
 </tr>""")
 
     pva_table_html = f"""<div style="overflow-x:auto; margin-top:8px;">
@@ -474,6 +477,10 @@ def render():
 <th style="padding:10px 8px; color:#38bdf8; text-align:center;">{th_mid}</th>
 <th style="padding:10px 8px; color:#38bdf8; text-align:center;">{th_major}</th>
 <th style="padding:10px 8px; color:#38bdf8;">Blast Score</th>
+<th style="padding:10px 8px; color:#00e676; text-align:center;">Pocket Pivot</th>
+<th style="padding:10px 8px; color:#fbbf24; text-align:center;">Burst</th>
+<th style="padding:10px 8px; color:#c084fc; text-align:center;">Dots 15d</th>
+<th style="padding:10px 8px; color:#38bdf8; text-align:center;">ADR% / Sqz</th>
 </tr>
 </thead>
 <tbody>

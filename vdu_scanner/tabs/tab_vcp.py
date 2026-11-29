@@ -218,6 +218,8 @@ def render():
                 use_container_width=True
             )
 
+        from nitin_indicators import append_nitin_df_columns
+        v_df = append_nitin_df_columns(v_df, symbol_col="symbol")
         if 'symbol' in v_df.columns:
             v_df['symbol'] = v_df['symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")
             

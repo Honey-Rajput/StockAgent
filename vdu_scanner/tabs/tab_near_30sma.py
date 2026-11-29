@@ -111,7 +111,8 @@ def render():
         results = [r for r in results if float(r.get('cmp') or 0.0) <= _max_cmp_n30]
 
     if results:
-        df_res = pd.DataFrame(results)
+        from nitin_indicators import append_nitin_df_columns
+        df_res = append_nitin_df_columns(pd.DataFrame(results), symbol_col="symbol")
         df_res['symbol'] = df_res['symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")
         st.write(f"### Found {len(results)} stocks")
         st.dataframe(
