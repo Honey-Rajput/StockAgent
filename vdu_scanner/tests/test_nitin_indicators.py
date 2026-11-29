@@ -6,6 +6,7 @@ from nitin_indicators import (
     compute_burst_power,
     compute_simple_range_squeeze,
     compute_date_ray,
+    compute_combined_up_down_dots,
     compute_all_nitin_metrics,
 )
 
@@ -76,3 +77,18 @@ def test_date_ray_and_combined_metrics():
     assert "is_pocket_pivot" in combined
     assert "burst_power" in combined
     assert "adr_pct" in combined
+    assert "dot_count" in combined
+
+
+def test_combined_up_down_dots_15d():
+    df = _sample_ohlcv(30)
+    # Inject 1 up dot (+6% with 600k vol) and 1 down dot (-6% with 700k vol) in last 15 bars
+    df.loc[df.index[-3], "Close"] = df["Close"].iloc[-4] * 1.06
+    df.loc[df.index[-3], "Volume"] = 600_000
+    df.loc[df.index[-2], "Close"] = df["Close"].iloc[-3] * 0.94
+    df.loc[df.index[-2], "Volume"] = 700_000
+    res = compute_combined_up_down_dots(df, lookback_days=15, min_pct=5.0, min_volume=500_000)
+    assert res["has_recent_dot"] is True
+    assert res["up_dot_count"] >= 1
+    assert res["down_dot_count"] >= 1
+    assert res["dot_count"] >= 2

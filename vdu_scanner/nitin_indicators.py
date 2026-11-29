@@ -192,10 +192,65 @@ def compute_date_ray(df: pd.DataFrame, anchor_date: str, price_source: str = "Hi
     }
 
 
+def compute_combined_up_down_dots(
+    df: pd.DataFrame,
+    lookback_days: int = 15,
+    min_pct: float = 5.0,
+    min_volume: int = 500_000,
+) -> dict:
+    """
+    Combined Up/Down with Volume (@imanasarora — TradingView 66J0xpC1):
+      Plots a purple dot when |% change| >= min_pct (default 5%) AND Volume >= min_volume (default 500,000).
+      Counts total dots, up dots, down dots, and latest dot over the recent `lookback_days` sessions.
+    """
+    empty = {
+        "dot_count": 0,
+        "up_dot_count": 0,
+        "down_dot_count": 0,
+        "has_recent_dot": False,
+        "last_dot_date": None,
+        "last_dot_pct": 0.0,
+    }
+    if df is None or len(df) < 2:
+        return empty
+
+    work = df.tail(lookback_days + 1).copy()
+    close = work["Close"].astype(float)
+    vol = work["Volume"].astype(float)
+    pct_chg = close.pct_change() * 100.0
+
+    # Evaluate only the last `lookback_days` bars
+    pct_eval = pct_chg.iloc[1:]
+    vol_eval = vol.iloc[1:]
+    is_dot = (pct_eval.abs() >= min_pct) & (vol_eval >= min_volume)
+
+    if not bool(is_dot.any()):
+        return empty
+
+    dot_pcts = pct_eval[is_dot]
+    up_cnt = int((dot_pcts > 0).sum())
+    dn_cnt = int((dot_pcts < 0).sum())
+    last_idx = dot_pcts.index[-1]
+    if "Date" in work.columns:
+        last_dt = str(work.loc[last_idx, "Date"])[:10]
+    else:
+        last_dt = str(last_idx)[:10]
+
+    return {
+        "dot_count": up_cnt + dn_cnt,
+        "up_dot_count": up_cnt,
+        "down_dot_count": dn_cnt,
+        "has_recent_dot": True,
+        "last_dot_date": last_dt,
+        "last_dot_pct": round(float(dot_pcts.iloc[-1]), 2),
+    }
+
+
 def compute_all_nitin_metrics(df: pd.DataFrame) -> dict:
-    """Compute Pocket Pivot, Burst Power, and Simple Range / Squeeze in one call."""
+    """Compute Pocket Pivot, Burst Power, Simple Range / Squeeze, and 15d Up/Down Dots in one call."""
     res = {}
     res.update(compute_pocket_pivot(df))
     res.update(compute_burst_power(df))
     res.update(compute_simple_range_squeeze(df))
+    res.update(compute_combined_up_down_dots(df, lookback_days=15))
     return res

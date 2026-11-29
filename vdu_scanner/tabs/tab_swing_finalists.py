@@ -22,7 +22,7 @@ from data_fetcher import get_top1500_nse_symbols, get_stock_sector
 from local_cache_manager import bulk_get_cached_ohlcv
 from breadth_ledger import get_stock_cluster_tag, get_market_breadth_summary
 from trading_rules import evaluate_manas_trend_rules
-from nitin_indicators import compute_all_nitin_metrics, compute_date_ray
+from nitin_indicators import compute_all_nitin_metrics, compute_date_ray, compute_combined_up_down_dots
 from utils import get_day_change_badge_html
 import watchlist
 
@@ -302,6 +302,9 @@ def score_swing_candidate(
         "adr_pct": nitin["adr_pct"],
         "is_nr7": nitin["is_nr7"],
         "sqz_state": nitin["sqz_state"],
+        "dot_count": nitin["dot_count"],
+        "up_dot_count": nitin["up_dot_count"],
+        "down_dot_count": nitin["down_dot_count"],
     }
 
 
@@ -526,6 +529,12 @@ def render():
         )
         bp_val = r.get("burst_power", 0)
         bp_col = "#00e676" if bp_val >= 15 else ("#fbbf24" if bp_val >= 10 else "#ef4444")
+        d_cnt = r.get("dot_count", 0)
+        dot_badge = (
+            f'<span style="color:#c084fc;font-weight:800;">🟣 {d_cnt}</span>'
+            f'<div style="font-size:0.65rem;color:#94a3b8;">{r.get("up_dot_count", 0)}▲ / {r.get("down_dot_count", 0)}▼</div>'
+            if d_cnt > 0 else '<span style="color:#64748b;">—</span>'
+        )
         sl_warn = " ⚠️>2%" if r["sl_dist_pct"] > 5.0 else ""
         rows_html.append(
             f'<tr style="border-bottom:1px solid rgba(255,255,255,0.06);">'
@@ -539,6 +548,7 @@ def render():
             f'<td style="padding:9px 6px;text-align:center;color:#22d3ee;font-weight:700;">{r["last3_range_pct"]:.1f}% / {r["vol_dry_ratio"]:.2f}x</td>'
             f'<td style="padding:9px 6px;text-align:center;font-size:0.76rem;">{pp_badge}</td>'
             f'<td style="padding:9px 6px;text-align:center;font-weight:800;color:{bp_col};">{bp_val}</td>'
+            f'<td style="padding:9px 6px;text-align:center;">{dot_badge}</td>'
             f'<td style="padding:9px 6px;text-align:center;font-size:0.74rem;color:#cbd5e1;">{r.get("adr_pct", 0):.1f}%<div style="font-size:0.66rem;">{r.get("sqz_state", "—")}</div></td>'
             f'<td style="padding:9px 6px;text-align:right;color:#38bdf8;font-weight:700;">₹{r["entry_trigger"]:,.2f}'
             f'<div style="font-size:0.66rem;color:#94a3b8;">Gap ₹{r["ss_gap_low"]:,.0f}–{r["ss_gap_high"]:,.0f}</div></td>'
@@ -565,6 +575,7 @@ def render():
         '<th style="padding:9px 6px;text-align:center;">3d Rng / Vol</th>'
         '<th style="padding:9px 6px;text-align:center;color:#00e676;">Pocket Pivot</th>'
         '<th style="padding:9px 6px;text-align:center;color:#fbbf24;">Burst</th>'
+        '<th style="padding:9px 6px;text-align:center;color:#c084fc;">Dots 15d</th>'
         '<th style="padding:9px 6px;text-align:center;">ADR% / Sqz</th>'
         '<th style="padding:9px 6px;text-align:right;color:#38bdf8;">Strong Start</th>'
         '<th style="padding:9px 6px;text-align:right;">Initial SL</th>'
@@ -668,3 +679,65 @@ def render():
         if not jdf_cur.empty:
             st.dataframe(jdf_cur, use_container_width=True, hide_index=True)
             st.download_button("📥 Download Journal CSV", jdf_cur.to_csv(index=False).encode("utf-8"), file_name="manas_trading_journal.csv", mime="text/csv", key="sf_j_dl")
+
+    # ── 🟣 Combined Up/Down with Volume Dots (Manas Arora 66J0xpC1) ─────────
+    st.markdown("---")
+    st.markdown("#### 🟣 15-Day Volume + Move Dots (`±5%` & `≥ 5L Vol` — Manas Arora 66J0xpC1)")
+    d1, d2, d3, d4 = st.columns([1.4, 1.4, 1.6, 1.6])
+    with d1:
+        dot_days = st.number_input("Lookback Days:", min_value=5, max_value=60, value=15, step=5, key="sf_dot_days")
+    with d2:
+        dot_pct = st.number_input("Min |Move| %:", min_value=2.0, max_value=15.0, value=5.0, step=0.5, key="sf_dot_pct")
+    with d3:
+        dot_vol = st.number_input("Min Volume:", min_value=100000, max_value=5000000, value=500000, step=100000, key="sf_dot_vol")
+    with d4:
+        st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+        run_dot_btn = st.button("🟣 Count Dot Stocks", key="sf_dot_btn", use_container_width=True)
+
+    dot_cache_key = f"sf_dots_{dot_days}_{dot_pct}_{dot_vol}_{max_price}"
+    if run_dot_btn or dot_cache_key not in st.session_state:
+        all_syms = [s.strip().upper().replace(".NS", "") for s in get_top1500_nse_symbols() if s.strip()]
+        dot_bulk = bulk_get_cached_ohlcv(all_syms, "1d")
+        dot_rows = []
+        for s in all_syms:
+            s_df = dot_bulk.get(s)
+            if s_df is None or len(s_df) < 5:
+                continue
+            cmp_s = round(float(s_df["Close"].iloc[-1]), 2)
+            if float(max_price) > 0 and cmp_s > float(max_price):
+                continue
+            d_info = compute_combined_up_down_dots(s_df, lookback_days=int(dot_days), min_pct=float(dot_pct), min_volume=int(dot_vol))
+            if d_info["has_recent_dot"]:
+                dot_rows.append({
+                    "Symbol": s,
+                    "CMP": cmp_s,
+                    "Dots": d_info["dot_count"],
+                    "Up (▲)": d_info["up_dot_count"],
+                    "Down (▼)": d_info["down_dot_count"],
+                    "Last Dot Date": d_info["last_dot_date"],
+                    "Last Dot %": d_info["last_dot_pct"],
+                })
+        dot_rows.sort(key=lambda x: (x["Dots"], x["Up (▲)"]), reverse=True)
+        st.session_state[dot_cache_key] = (len(dot_bulk), dot_rows)
+
+    scanned_cnt, dot_rows = st.session_state.get(dot_cache_key, (0, []))
+    dm1, dm2, dm3 = st.columns(3)
+    dm1.metric(f"🟣 Stocks With Dots ({int(dot_days)}d)", f"{len(dot_rows)} / {scanned_cnt}")
+    dm2.metric("🔥 Multi-Dot Leaders (≥2 Dots)", sum(1 for r in dot_rows if r["Dots"] >= 2))
+    dm3.metric("🟢 Net Up-Dot Bias", sum(1 for r in dot_rows if r["Up (▲)"] > r["Down (▼)"]))
+
+    if dot_rows:
+        df_dots = pd.DataFrame(dot_rows[:50])
+        df_dots["Symbol"] = df_dots["Symbol"].apply(lambda s: f"https://in.tradingview.com/chart/?symbol=NSE:{s}")
+        st.dataframe(
+            df_dots,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Symbol": st.column_config.LinkColumn("Stock (TradingView)", display_text=r"https://in\.tradingview\.com/chart/\?symbol=NSE:(.*)"),
+                "CMP": st.column_config.NumberColumn("CMP", format="₹ %.2f"),
+                "Last Dot %": st.column_config.NumberColumn("Last Dot %", format="%+.2f%%"),
+            },
+        )
+    else:
+        st.info("No stocks in the local cache matched the Purple Dot criteria for the selected window.")
