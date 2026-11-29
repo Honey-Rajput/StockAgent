@@ -944,6 +944,8 @@ def render():
             filtered.sort(key=lambda x: (x["cluster_rank"], -x["momo_score"]))
 
         # Build HTML table rows
+        from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
+        bl_nitin = get_nitin_metrics_map([p["symbol"] for p in filtered])
         pick_rows_html = []
         for idx, p in enumerate(filtered, 1):
             sym = p["symbol"]
@@ -992,6 +994,7 @@ def render():
                 '<td style="padding:9px 10px;text-align:center;">' + momo_bar + '</td>'
                 '<td style="padding:9px 10px;text-align:center;">' + score_pill + '</td>'
                 '<td style="padding:9px 10px;font-size:0.82rem;color:' + p["trend_color"] + ';font-weight:600;">' + p["trend_label"] + '</td>'
+                + format_nitin_cells_html(bl_nitin.get(sym.replace(".NS", "").upper(), {})) +
                 '</tr>'
             )
 
@@ -1010,6 +1013,10 @@ def render():
             '<div style="font-size:0.65rem;color:#475569;font-weight:normal;margin-top:1px;">5d·10d·20d·30d·60d·90d·125d·180d·250d</div></th>'
             '<th style="padding:10px;text-align:center;width:90px;">Score</th>'
             '<th style="padding:10px;text-align:left;width:180px;">Trend</th>'
+            '<th style="padding:10px;text-align:center;color:#00e676;">Pocket Pivot</th>'
+            '<th style="padding:10px;text-align:center;color:#fbbf24;">Burst</th>'
+            '<th style="padding:10px;text-align:center;color:#c084fc;">Dots 15d</th>'
+            '<th style="padding:10px;text-align:center;">ADR% / Sqz</th>'
             '</tr></thead>'
             '<tbody>' + tbody + '</tbody>'
             '</table></div>'
