@@ -218,6 +218,13 @@ def render():
                     cols.insert(risk_idx + 1, cols.pop(cols.index('target_price')))
                 z_df = z_df[cols]
                 
+            _max_cmp_z = float(st.session_state.get("global_max_cmp", 0))
+            if _max_cmp_z > 0 and 'close' in z_df.columns:
+                z_df = z_df[z_df['close'].astype(float) <= _max_cmp_z]
+
+            from nitin_indicators import append_nitin_df_columns
+            z_df = append_nitin_df_columns(z_df, symbol_col="symbol")
+
             if 'symbol' in z_df.columns:
                 z_df['symbol'] = z_df['symbol'].apply(lambda x: f"https://in.tradingview.com/chart/?symbol=NSE:{str(x).replace('.NS', '')}")
             
