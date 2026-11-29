@@ -1823,6 +1823,11 @@ if run_full or run_sma:
             vcs_list = []
             vpa_list = []
             vpa_squeeze_list = []
+            vpa_squeeze_weekly_list = []
+            vpa_squeeze_monthly_list = []
+            flat_base_list = []
+            hh_hl_list = []
+            hh_hl_weekly_list = []
             zanger_list = []
             vp_list = []
             support_rsi_list = []
@@ -2080,6 +2085,11 @@ if run_full or run_sma:
                     if res.get("structural_vcp"): structural_vcp_list.append(res["structural_vcp"])
                     if res.get("vpa"): vpa_list.append(res["vpa"])
                     if res.get("vpa_squeeze"): vpa_squeeze_list.append(res["vpa_squeeze"])
+                    if res.get("vpa_squeeze_weekly"): vpa_squeeze_weekly_list.append(res["vpa_squeeze_weekly"])
+                    if res.get("vpa_squeeze_monthly"): vpa_squeeze_monthly_list.append(res["vpa_squeeze_monthly"])
+                    if res.get("flat_base"): flat_base_list.append(res["flat_base"])
+                    if res.get("hh_hl"): hh_hl_list.append(res["hh_hl"])
+                    if res.get("hh_hl_weekly"): hh_hl_weekly_list.append(res["hh_hl_weekly"])
                     if res.get("zanger"): zanger_list.append(res["zanger"])
                     if res.get("volume_profile"): vp_list.append(res["volume_profile"])
                     if res.get("support_rsi"): support_rsi_list.append(res["support_rsi"])
@@ -2181,6 +2191,11 @@ if run_full or run_sma:
                             if res.get("structural_vcp"): structural_vcp_list.append(res["structural_vcp"])
                             if res.get("vpa"): vpa_list.append(res["vpa"])
                             if res.get("vpa_squeeze"): vpa_squeeze_list.append(res["vpa_squeeze"])
+                            if res.get("vpa_squeeze_weekly"): vpa_squeeze_weekly_list.append(res["vpa_squeeze_weekly"])
+                            if res.get("vpa_squeeze_monthly"): vpa_squeeze_monthly_list.append(res["vpa_squeeze_monthly"])
+                            if res.get("flat_base"): flat_base_list.append(res["flat_base"])
+                            if res.get("hh_hl"): hh_hl_list.append(res["hh_hl"])
+                            if res.get("hh_hl_weekly"): hh_hl_weekly_list.append(res["hh_hl_weekly"])
                             if res.get("zanger"): zanger_list.append(res["zanger"])
                             if res.get("volume_profile"): vp_list.append(res["volume_profile"])
                             if res.get("support_rsi"): support_rsi_list.append(res["support_rsi"])
@@ -2274,30 +2289,41 @@ if run_full or run_sma:
             st.session_state.vcs_results = vcs_list
             st.session_state.structural_vcp_results = structural_vcp_list
             
-            # Populate VCP+Minervini tab results and filter them
+            # Populate VCP+Minervini tab results and filter them to real PASSED + Squeeze/Entry setups
             if len(structural_vcp_list) > 0:
                 import pandas as pd
                 vcp_df = pd.DataFrame(structural_vcp_list)
-                # Filter for true setups (SQUEEZE or Entry Signal)
-                if 'Entry Signal' in vcp_df.columns:
-                    # Add score for ranking: Higher RS Proxy is better, lower VCP Range % is better
+                if 'Trend (TPR)' in vcp_df.columns:
+                    tpr_ok = vcp_df['Trend (TPR)'].astype(str).str.contains('PASSED', case=False, na=False)
+                    sig_ok = pd.Series(False, index=vcp_df.index)
+                    if 'Entry Signal' in vcp_df.columns:
+                        sig_ok = sig_ok | vcp_df['Entry Signal'].isin(["BREAKOUT", "EARLY ENTRY"])
+                    for v_col in ('VCP (5d)', 'VCP (10d)', 'VCP (15d)'):
+                        if v_col in vcp_df.columns:
+                            sig_ok = sig_ok | (vcp_df[v_col] == 'SQUEEZE')
+                    vcp_df = vcp_df[tpr_ok & sig_ok].copy()
+                if not vcp_df.empty and 'Entry Signal' in vcp_df.columns:
                     rs_proxy = pd.to_numeric(vcp_df.get('RS Proxy', 50), errors='coerce').fillna(50)
                     vcp_range = pd.to_numeric(vcp_df.get('VCP range %', 100), errors='coerce').fillna(100)
                     vcp_df['Score'] = rs_proxy - (vcp_range * 5)
-                    
-                    # Sort everything by Score
                     vcp_df = vcp_df.sort_values(by='Score', ascending=False)
-                    
-                    # Insert Rank column
                     vcp_df.insert(0, 'Rank', range(1, len(vcp_df) + 1))
                     st.session_state.vcp_minervini_results = vcp_df.to_dict('records')
                 else:
-                    st.session_state.vcp_minervini_results = structural_vcp_list
+                    st.session_state.vcp_minervini_results = vcp_df.to_dict('records') if not vcp_df.empty else []
             else:
                 st.session_state.vcp_minervini_results = []
     
             st.session_state.vpa_results = vpa_list
             st.session_state.vpa_squeeze_results = vpa_squeeze_list
+            st.session_state.vpa_squeeze_weekly_results = vpa_squeeze_weekly_list
+            st.session_state.vpa_squeeze_monthly_results = vpa_squeeze_monthly_list
+            st.session_state.flat_base_results = flat_base_list
+            st.session_state.hh_hl_results = hh_hl_list
+            st.session_state.hh_hl_weekly_results = hh_hl_weekly_list
+            # Clear on-demand tab caches so Manas Arora VCP & 2x Multibagger Base re-scan fresh data
+            for _k in [k for k in list(st.session_state.keys()) if k.startswith("ma_vcp_") or k.startswith("mb_cache_")]:
+                del st.session_state[_k]
             st.session_state.near_30sma_results = near_30sma_list
             st.session_state.near_30sma_weekly_results = near_30sma_weekly_list
             st.session_state.near_30sma_monthly_results = near_30sma_monthly_list
@@ -2366,6 +2392,16 @@ if run_full or run_sma:
                     except Exception as _ese: print(f"EMA support save error: {_ese}")
                     try: database.save_vpa_squeeze_only(today_ist_str, vpa_squeeze_list)
                     except Exception as _vse: print(f"VPA Squeeze save error: {_vse}")
+                    try: database.save_vpa_squeeze_weekly_only(today_ist_str, vpa_squeeze_weekly_list)
+                    except Exception as _vswe: print(f"VPA Squeeze weekly save error: {_vswe}")
+                    try: database.save_vpa_squeeze_monthly_only(today_ist_str, vpa_squeeze_monthly_list)
+                    except Exception as _vsme: print(f"VPA Squeeze monthly save error: {_vsme}")
+                    try: database.save_flat_base_only(today_ist_str, flat_base_list)
+                    except Exception as _fbe: print(f"Flat base save error: {_fbe}")
+                    try: database.save_hh_hl_only(today_ist_str, hh_hl_list)
+                    except Exception as _hhe: print(f"HH/HL save error: {_hhe}")
+                    try: database.save_hh_hl_weekly_only(today_ist_str, hh_hl_weekly_list)
+                    except Exception as _hhwe: print(f"HH/HL weekly save error: {_hhwe}")
                     try: database.save_stage_analysis_only(today_ist_str, stage_analysis_list)
                     except Exception as _sae: print(f"Stage analysis save error: {_sae}")
                     try: database.save_stage2_only(today_ist_str, stage2_list)

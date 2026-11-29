@@ -64,6 +64,11 @@ def process_single_symbol(sym, df, benchmark_df=None, open_price_map=None, close
         "structural_vcp": None,
         "vpa": None,
         "vpa_squeeze": None,
+        "vpa_squeeze_weekly": None,
+        "vpa_squeeze_monthly": None,
+        "flat_base": None,
+        "hh_hl": None,
+        "hh_hl_weekly": None,
         
         "zanger": None,
         "stage2": None,
@@ -568,5 +573,28 @@ def process_single_symbol(sym, df, benchmark_df=None, open_price_map=None, close
             if w_df is not None and not w_df.empty:
                 try: res["weekly_momentum"] = scan_weekly_momentum(sym, w_df, market_cap_cr=0.0)
                 except Exception: pass
-                
+                try:
+                    if len(w_df) >= 50:
+                        res["vpa_squeeze_weekly"] = scan_vpa_ma_squeeze(sym, w_df)
+                except Exception: pass
+                try:
+                    if len(w_df) >= 50:
+                        from scanner import scan_hh_hl_uptrend
+                        res["hh_hl_weekly"] = scan_hh_hl_uptrend(sym, w_df)
+                except Exception: pass
+
+            if m_df is not None and not m_df.empty:
+                try:
+                    if len(m_df) >= 50:
+                        res["vpa_squeeze_monthly"] = scan_vpa_ma_squeeze(sym, m_df)
+                except Exception: pass
+
+            # Flat Base Squeeze & HH/HL Uptrend (Daily)
+            try:
+                from scanner import scan_flat_base_squeeze, scan_hh_hl_uptrend
+                res["flat_base"] = scan_flat_base_squeeze(sym, df, indicators=ind)
+                res["hh_hl"] = scan_hh_hl_uptrend(sym, df)
+            except Exception:
+                pass
+
     return res
