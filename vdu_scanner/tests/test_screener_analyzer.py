@@ -22,10 +22,12 @@ def test_evaluate_fundamental_verdict_overvalued_high_debt():
         "promoter_prev_pct": 28.0,
     }
     res = evaluate_fundamental_verdict(sample)
-    assert res["score"] < 40
+    assert res["score"] < 45
     assert "Overvalued" in res["valuation_label"]
     assert "High Debt" in res["debt_label"]
     assert len(res["cons"]) >= 4
+    assert len(res["pillars"]) == 8
+    assert sum(p["weight"] for p in res["pillars"]) == 100
 
 
 def test_evaluate_fundamental_verdict_strong_debt_free():

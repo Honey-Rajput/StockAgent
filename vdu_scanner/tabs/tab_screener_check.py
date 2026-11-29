@@ -72,6 +72,36 @@ def render():
     m4.metric("ROCE / ROE", f"{data['roce']:.1f}%" if data["roce"] is not None else "—", f"ROE: {data['roe']:.1f}%" if data["roe"] is not None else None)
     m5.metric("P/B & PEG", f"{data['pb']:.1f}x" if data["pb"] else "—", f"PEG: {data['peg']:.2f}" if data["peg"] else None)
 
+    # 8-Parameter Weighted Fundamental Analysis Framework
+    if data.get("about"):
+        st.caption(f"🏢 **Business:** {data['about'][:320]}{'...' if len(data['about']) > 320 else ''}")
+
+    pillars = audit.get("pillars", [])
+    if pillars:
+        st.markdown("#### 📐 Fundamental Analysis Framework (8 Weighted Parameters)")
+        p_rows = []
+        for p in pillars:
+            pct = int(round((p["score"] / p["weight"]) * 100)) if p["weight"] > 0 else 0
+            bar_col = "#00e676" if pct >= 70 else ("#fbbf24" if pct >= 45 else "#ef4444")
+            p_rows.append(
+                f'<div style="margin-bottom:10px;">'
+                f'<div style="display:flex;justify-content:space-between;align-items:baseline;">'
+                f'<div><span style="color:#64748b;font-weight:700;margin-right:8px;">{p["num"]}</span>'
+                f'<b style="color:#f8fafc;">{p["name"]}</b>'
+                f'<span style="color:#94a3b8;font-size:0.78rem;margin-left:8px;">— {p["detail"]}</span></div>'
+                f'<div style="font-size:0.82rem;font-weight:700;color:{bar_col};">{p["score"]} / {p["weight"]}%</div>'
+                f'</div>'
+                f'<div style="font-size:0.74rem;color:#64748b;margin:1px 0 4px 26px;">{p["desc"]}</div>'
+                f'<div style="background:#1e293b;border-radius:4px;height:6px;margin-left:26px;overflow:hidden;">'
+                f'<div style="background:{bar_col};width:{pct}%;height:6px;border-radius:4px;"></div>'
+                f'</div></div>'
+            )
+        st.markdown(
+            f'<div style="background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:14px 18px;margin-bottom:14px;">'
+            f'{"".join(p_rows)}</div>',
+            unsafe_allow_html=True,
+        )
+
     # Detailed Breakdown
     col_l, col_r = st.columns(2)
     with col_l:
