@@ -689,7 +689,7 @@ def render_unified_strategy_table(results_list: list, strategy_type: str, key_pr
         _sym_clean = str(r.get("symbol", "")).strip().upper().replace(".NS", "")
         cells.append(format_nitin_cells_html(nitin_map.get(_sym_clean, {})))
         cells.append(f'<td style="padding: 10px 12px;">{conf_badge}</td>')
-        cells.append(f'<td style="padding: 10px 12px; color: #94a3b8; font-style: italic; font-size: 0.82rem; line-height: 1.4; min-width: 250px; max-width: 350px; white-space: normal !important; word-wrap: break-word;">"{clean_rec}"</td>')
+        cells.append(f'<td style="padding: 6px 6px; color: #94a3b8; font-style: italic; font-size: 0.74rem; line-height: 1.3; min-width: 150px; max-width: 220px; white-space: normal !important; word-wrap: break-word;">"{clean_rec}"</td>')
         
         row_str = f'<tr style="border-bottom: 1px solid rgba(255,255,255,0.04); transition: background 0.2s;">{"".join(cells)}</tr>'
         rows_html.append(row_str)
@@ -743,11 +743,11 @@ def render_unified_strategy_table(results_list: list, strategy_type: str, key_pr
     header_cols_html = "".join(header_cols)
     
     st.markdown(
-        f'<div class="glass-card" style="padding: 18px; margin-bottom: 22px; border: 1px solid rgba(41, 182, 246, 0.2); background: rgba(9, 13, 22, 0.55); border-radius: 12px;">'
-        f'<div style="overflow-x: auto;">'
-        f'<table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.85rem; color: #cbd5e1; font-family: Outfit, sans-serif;">'
+        f'<div class="glass-card" style="padding: 12px; margin-bottom: 22px; border: 1px solid rgba(41, 182, 246, 0.2); background: rgba(9, 13, 22, 0.55); border-radius: 12px;">'
+        f'<div style="overflow-x: auto; padding-bottom: 6px;">'
+        f'<table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.76rem; color: #cbd5e1; font-family: Outfit, sans-serif;">'
         f'<thead>'
-        f'<tr style="border-bottom: 1px solid rgba(255,255,255,0.1); color: #38bdf8; font-weight: bold; background: rgba(56, 189, 248, 0.05); font-size: 0.8rem; text-transform: uppercase;">'
+        f'<tr style="border-bottom: 1px solid rgba(255,255,255,0.1); color: #38bdf8; font-weight: bold; background: rgba(56, 189, 248, 0.05); font-size: 0.72rem; text-transform: uppercase;">'
         f'{header_cols_html}'
         f'</tr>'
         f'</thead>'

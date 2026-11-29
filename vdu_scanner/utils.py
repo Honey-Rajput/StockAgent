@@ -17,6 +17,35 @@ def inject_premium_css():
             background-color: #090d16 !important;
             color: #e2e8f0 !important;
         }
+        .main .block-container {
+            max-width: 100% !important;
+            padding-left: 1.2rem !important;
+            padding-right: 1.2rem !important;
+        }
+        /* Compact all scanner tables & make horizontal scrollbars clearly visible */
+        table {
+            font-size: 0.76rem !important;
+        }
+        table th, table td {
+            padding: 5px 6px !important;
+        }
+        div[style*="overflow-x:auto"], div[style*="overflow-x: auto"] {
+            overflow-x: auto !important;
+            scrollbar-width: thin !important;
+            scrollbar-color: #38bdf8 #0f172a !important;
+        }
+        ::-webkit-scrollbar {
+            height: 10px !important;
+            width: 8px !important;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(15, 23, 42, 0.9) !important;
+            border-radius: 6px !important;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #38bdf8 !important;
+            border-radius: 6px !important;
+        }
         
         /* Sidebar Styling */
         [data-testid="stSidebar"] {
