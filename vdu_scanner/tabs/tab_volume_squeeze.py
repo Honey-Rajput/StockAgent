@@ -1,0 +1,591 @@
+"""
+tab_volume_squeeze.py
+Full-universe (NSE Top 1000/1500) scanners for:
+  1. 📈 Increasing Volume (consecutive day-by-day rising volume + volume > average volume)
+  2. 🟡 NR & Low Sqz      (NR7 narrow range & Low Squeeze across all stocks)
+  3. 🔥 High & Mid Sqz    (🔴 High Sqz & 🟠 Mid Sqz across all stocks)
+  4. 🟢 Sqz Fired         (🟢 Fired squeeze breakouts across all stocks)
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from data_fetcher import get_top1500_nse_symbols, fetch_sector_map
+from local_cache_manager import bulk_get_cached_ohlcv
+from nitin_indicators import compute_all_nitin_metrics, format_nitin_cells_html
+from utils import get_day_change_badge_html
+
+
+# ---------------------------------------------------------------------------
+# Pure calculation helpers (tested independently of Streamlit)
+# ---------------------------------------------------------------------------
+
+def _fmt_vol(v: float) -> str:
+    """Format share volume concisely (Cr / L / K)."""
+    if v >= 1e7:
+        return f"{v / 1e7:.2f}Cr"
+    if v >= 1e5:
+        return f"{v / 1e5:.1f}L"
+    if v >= 1e3:
+        return f"{v / 1e3:.0f}K"
+    return f"{int(v)}"
+
+
+def compute_volume_ramp_metrics(df: pd.DataFrame) -> dict | None:
+    """
+    Evaluate day-by-day consecutive volume increase and volume vs 20d/50d average.
+    Returns None if insufficient bars (< 22) or invalid price/volume.
+    """
+    if df is None or len(df) < 22:
+        return None
+
+    work = df.sort_values("Date").reset_index(drop=True) if "Date" in df.columns else df
+    close = work["Close"].astype(float).values
+    vol = work["Volume"].astype(float).values
+
+    cmp_val = float(close[-1])
+    prev_close = float(close[-2])
+    if cmp_val < 10.0 or prev_close <= 0:
+        return None
+
+    curr_vol = float(vol[-1])
+    # Baseline averages exclude today so a volume spike does not inflate its own benchmark
+    hist_20 = vol[-21:-1] if len(vol) >= 21 else vol[:-1]
+    hist_50 = vol[-51:-1] if len(vol) >= 51 else hist_20
+    avg_vol_20 = float(np.mean(hist_20)) if len(hist_20) > 0 else 0.0
+    avg_vol_50 = float(np.mean(hist_50)) if len(hist_50) > 0 else avg_vol_20
+    if avg_vol_20 < 20_000 or curr_vol <= 0:
+        return None
+
+    # Count consecutive day-by-day rising volume transitions backwards from today
+    consec_days = 0
+    for idx in range(len(vol) - 1, 0, -1):
+        if vol[idx] > vol[idx - 1] and vol[idx - 1] > 0:
+            consec_days += 1
+        else:
+            break
+
+    day_chg_pct = round(((cmp_val - prev_close) / prev_close) * 100.0, 2)
+    vol_vs_20 = round(curr_vol / avg_vol_20, 2)
+    vol_vs_50 = round(curr_vol / avg_vol_50, 2) if avg_vol_50 > 0 else vol_vs_20
+    vol_step_pct = round(((curr_vol - float(vol[-2])) / float(vol[-2])) * 100.0, 1) if vol[-2] > 0 else 0.0
+
+    # Last up to 4 bars progression string: e.g. "1.2L -> 1.9L -> 2.8L -> 4.3L"
+    tail_vols = vol[-min(4, len(vol)):]
+    vol_trail = " → ".join(_fmt_vol(float(v)) for v in tail_vols)
+
+    return {
+        "cmp": round(cmp_val, 2),
+        "day_change_pct": day_chg_pct,
+        "curr_vol": int(curr_vol),
+        "avg_vol_20": int(avg_vol_20),
+        "vol_vs_20": vol_vs_20,
+        "vol_vs_50": vol_vs_50,
+        "consec_vol_days": int(consec_days),
+        "vol_step_pct": vol_step_pct,
+        "vol_trail": vol_trail,
+    }
+
+
+def scan_all_stocks_volume_and_squeeze(symbols: list[str] | None = None) -> list[dict]:
+    """
+    Scan the full NSE Top-1000/1500 universe once and compute both Volume Ramp
+    and Nitin Squeeze/NR7/Burst/Pocket-Pivot metrics for every eligible stock.
+    """
+    target_syms = symbols or [
+        s.strip().upper().replace(".NS", "")
+        for s in get_top1500_nse_symbols()
+        if str(s).strip()
+    ]
+    bulk_data = bulk_get_cached_ohlcv(target_syms, "1d")
+    try:
+        sector_map = fetch_sector_map()
+    except Exception:
+        sector_map = {}
+
+    nitin_cache = None
+    try:
+        if "_nitin_metrics_cache" not in st.session_state:
+            st.session_state["_nitin_metrics_cache"] = {}
+        nitin_cache = st.session_state["_nitin_metrics_cache"]
+    except Exception:
+        nitin_cache = None
+
+    rows: list[dict] = []
+    for sym in target_syms:
+        df = bulk_data.get(sym)
+        if df is None or len(df) < 22:
+            continue
+        v_metrics = compute_volume_ramp_metrics(df)
+        if not v_metrics:
+            continue
+
+        n_metrics = compute_all_nitin_metrics(df)
+        if nitin_cache is not None:
+            nitin_cache[sym] = n_metrics
+
+        rows.append({
+            "symbol": sym,
+            "sector": sector_map.get(sym, "Unknown"),
+            **v_metrics,
+            **n_metrics,
+        })
+
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Shared UI / Table Helpers
+# ---------------------------------------------------------------------------
+
+_SHARED_CACHE_KEY = "_all_universe_vol_sqz_rows"
+
+
+def _get_universe_rows(refresh_clicked: bool = False) -> list[dict]:
+    """Return cached full-universe scan rows, computing once per session or on refresh."""
+    if refresh_clicked or _SHARED_CACHE_KEY not in st.session_state:
+        with st.spinner("Scanning all NSE Top-1000/1500 stocks for Volume Ramp & Squeeze/NR7..."):
+            st.session_state[_SHARED_CACHE_KEY] = scan_all_stocks_volume_and_squeeze()
+    return st.session_state.get(_SHARED_CACHE_KEY, [])
+
+
+def _render_export_bar(rows: list[dict], file_prefix: str, key_prefix: str) -> None:
+    if not rows:
+        return
+    c1, c2, _ = st.columns([1.6, 2.0, 5.0])
+    with c1:
+        export_df = pd.DataFrame(rows)
+        st.download_button(
+            "📥 Export CSV",
+            export_df.to_csv(index=False).encode("utf-8"),
+            file_name=f"{file_prefix}.csv",
+            mime="text/csv",
+            key=f"{key_prefix}_csv",
+        )
+    with c2:
+        tv_txt = ",".join(f"NSE:{r['symbol']}" for r in rows[:200])
+        st.download_button(
+            "📋 TradingView List (.txt)",
+            tv_txt.encode("utf-8"),
+            file_name=f"{file_prefix}_tv.txt",
+            mime="text/plain",
+            key=f"{key_prefix}_tv",
+        )
+
+
+def _render_universe_table(rows: list[dict], mode: str) -> None:
+    """
+    Unified HTML table renderer for Increasing Volume & Squeeze tabs.
+    mode: 'volume' | 'squeeze'
+    """
+    rows_html: list[str] = []
+    for idx, r in enumerate(rows, 1):
+        sym = r["symbol"]
+        tv_link = f"https://in.tradingview.com/chart/?symbol=NSE:{sym}"
+        consec = r["consec_vol_days"]
+        consec_col = "#00e676" if consec >= 4 else ("#38bdf8" if consec >= 3 else "#fbbf24")
+        vr20 = r["vol_vs_20"]
+        vr_col = "#00e676" if vr20 >= 2.0 else ("#38bdf8" if vr20 >= 1.3 else "#cbd5e1")
+
+        if mode == "volume":
+            mid_cells = (
+                f'<td style="padding:8px;text-align:center;font-weight:800;color:{consec_col};">{consec}d ↑</td>'
+                f'<td style="padding:8px;text-align:right;color:#e2e8f0;font-weight:600;">{_fmt_vol(r["curr_vol"])}</td>'
+                f'<td style="padding:8px;text-align:right;color:#94a3b8;">{_fmt_vol(r["avg_vol_20"])}</td>'
+                f'<td style="padding:8px;text-align:center;font-weight:800;color:{vr_col};">{vr20:.2f}x</td>'
+                f'<td style="padding:8px;text-align:center;color:#94a3b8;">{r["vol_vs_50"]:.2f}x</td>'
+                f'<td style="padding:8px;font-size:0.74rem;color:#cbd5e1;white-space:nowrap;">{r["vol_trail"]}</td>'
+            )
+        else:
+            nr7_badge = (
+                '<span style="background:rgba(245,158,11,0.22);color:#fbbf24;'
+                'padding:1px 5px;border-radius:3px;font-size:0.7rem;font-weight:700;">NR7</span> '
+                if r.get("is_nr7") else ""
+            )
+            sqz_txt = r.get("sqz_state", "🔵 None")
+            mid_cells = (
+                f'<td style="padding:8px;text-align:center;font-weight:700;">{nr7_badge}{sqz_txt}</td>'
+                f'<td style="padding:8px;text-align:center;color:#cbd5e1;">{r.get("range_pct", 0.0):.2f}%</td>'
+                f'<td style="padding:8px;text-align:center;font-weight:700;color:{vr_col};">{vr20:.2f}x</td>'
+                f'<td style="padding:8px;text-align:center;font-weight:700;color:{consec_col};">{consec}d ↑</td>'
+            )
+
+        rows_html.append(
+            f'<tr style="border-bottom:1px solid rgba(255,255,255,0.05);">'
+            f'<td style="padding:8px;text-align:center;color:#64748b;font-weight:600;">{idx}</td>'
+            f'<td style="padding:8px;"><a href="{tv_link}" target="_blank" '
+            f'style="color:#38bdf8;font-weight:800;text-decoration:none;">{sym} ↗</a>'
+            f'<div style="font-size:0.7rem;color:#64748b;">{r.get("sector", "Unknown")}</div></td>'
+            f'<td style="padding:8px;text-align:right;font-weight:700;color:#f8fafc;">₹{r["cmp"]:,.2f}</td>'
+            f'<td style="padding:8px;text-align:center;">{get_day_change_badge_html(r["day_change_pct"])}</td>'
+            f'{mid_cells}'
+            f'{format_nitin_cells_html(r)}'
+            f'</tr>'
+        )
+
+    if mode == "volume":
+        mid_headers = (
+            '<th style="padding:10px 8px;text-align:center;color:#00e676;">Consec Days ↑</th>'
+            '<th style="padding:10px 8px;text-align:right;">Today Vol</th>'
+            '<th style="padding:10px 8px;text-align:right;">20d Avg Vol</th>'
+            '<th style="padding:10px 8px;text-align:center;color:#38bdf8;">Vol / 20d Avg</th>'
+            '<th style="padding:10px 8px;text-align:center;">Vol / 50d Avg</th>'
+            '<th style="padding:10px 8px;text-align:left;">Day-by-Day Vol Progression</th>'
+        )
+    else:
+        mid_headers = (
+            '<th style="padding:10px 8px;text-align:center;color:#fbbf24;">NR7 / Squeeze</th>'
+            '<th style="padding:10px 8px;text-align:center;">Day Range %</th>'
+            '<th style="padding:10px 8px;text-align:center;color:#38bdf8;">Vol / 20d Avg</th>'
+            '<th style="padding:10px 8px;text-align:center;">Vol Streak</th>'
+        )
+
+    st.markdown(
+        '<div style="overflow-x:auto;border:1px solid rgba(255,255,255,0.1);border-radius:10px;background:rgba(9,13,22,0.92);">'
+        '<table style="width:100%;border-collapse:collapse;font-size:0.83rem;">'
+        '<thead><tr style="background:rgba(255,255,255,0.04);border-bottom:1px solid rgba(255,255,255,0.12);'
+        'color:#94a3b8;text-transform:uppercase;font-size:0.72rem;">'
+        '<th style="padding:10px 8px;text-align:center;">#</th>'
+        '<th style="padding:10px 8px;text-align:left;">Stock</th>'
+        '<th style="padding:10px 8px;text-align:right;">CMP</th>'
+        '<th style="padding:10px 8px;text-align:center;">Day Chg %</th>'
+        f'{mid_headers}'
+        '<th style="padding:10px 8px;text-align:center;color:#00e676;">Pocket Pivot</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#fbbf24;">Burst</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#c084fc;">Dots 15d</th>'
+        '<th style="padding:10px 8px;text-align:center;">ADR% / Sqz</th>'
+        '</tr></thead>'
+        f'<tbody>{"".join(rows_html)}</tbody>'
+        '</table></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _apply_common_filters(
+    rows: list[dict],
+    search_q: str,
+    max_price: float,
+    min_burst: int = 0,
+    min_vol_ratio: float = 0.0,
+) -> list[dict]:
+    g_max = float(st.session_state.get("global_max_cmp", 0) or 0)
+    eff_max = min(max_price, g_max) if (max_price > 0 and g_max > 0) else (max_price or g_max)
+    out = []
+    for r in rows:
+        if eff_max > 0 and r["cmp"] > eff_max:
+            continue
+        if min_burst > 0 and int(r.get("burst_power", 0)) < min_burst:
+            continue
+        if min_vol_ratio > 0 and r["vol_vs_20"] < min_vol_ratio:
+            continue
+        if search_q and search_q not in r["symbol"] and search_q not in r.get("sector", "").upper():
+            continue
+        out.append(r)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Tab 1: 📈 Increasing Volume (Consistent Day-by-Day Volume Ramp > Avg Vol)
+# ---------------------------------------------------------------------------
+
+def render_increasing_volume() -> None:
+    st.markdown("### 📈 Increasing Volume Ramp Scanner (All Stocks)")
+    st.markdown(
+        "<p style='font-size:0.9rem;color:#94a3b8;margin-top:-6px;'>"
+        "Scans all NSE Top-1000/1500 stocks where <b>volume is increasing consistently day-by-day</b> "
+        "(<code>Vol[t] &gt; Vol[t-1] &gt; ...</code>) and <b>today's volume beats the 20-day average</b>."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    c1, c2, c3, c4, c5, c6 = st.columns([1.4, 1.4, 1.8, 1.3, 1.5, 1.2])
+    with c1:
+        min_consec = st.selectbox("Min Consec Days ↑:", [2, 3, 4, 5], index=1, key="vr_min_consec")
+    with c2:
+        min_ratio = st.number_input("Min Vol / 20d Avg:", min_value=0.5, max_value=10.0, value=1.2, step=0.2, key="vr_min_ratio")
+    with c3:
+        price_mode = st.selectbox("Price Filter:", ["All Moves", "Price Up Only (>0%)", "Strong Up (≥ +2%)"], index=1, key="vr_price_mode")
+    with c4:
+        max_price = st.number_input("Max Price (₹, 0=All):", min_value=0, value=0, step=100, key="vr_max_price")
+    with c5:
+        sort_by = st.selectbox("Sort By:", ["Consec Days ↓", "Vol / 20d Avg ↓", "Day Chg % ↓", "Burst ↓"], key="vr_sort")
+    with c6:
+        st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+        refresh = st.button("🔄 Refresh", key="vr_refresh_btn", use_container_width=True)
+
+    f_col1, f_col2 = st.columns([2.5, 1.5])
+    with f_col1:
+        search_q = st.text_input("🔍 Search Symbol / Sector:", "", placeholder="e.g. BEL, PHARMA...", key="vr_search").strip().upper()
+    with f_col2:
+        top_n = st.selectbox("Show Rows:", [50, 100, 250, 500], index=1, key="vr_topn")
+
+    all_rows = _get_universe_rows(refresh)
+    matched = [
+        r for r in _apply_common_filters(all_rows, search_q, float(max_price), min_vol_ratio=float(min_ratio))
+        if r["consec_vol_days"] >= int(min_consec)
+    ]
+    if price_mode == "Price Up Only (>0%)":
+        matched = [r for r in matched if r["day_change_pct"] > 0]
+    elif price_mode == "Strong Up (≥ +2%)":
+        matched = [r for r in matched if r["day_change_pct"] >= 2.0]
+
+    if sort_by == "Vol / 20d Avg ↓":
+        matched.sort(key=lambda x: (x["vol_vs_20"], x["consec_vol_days"]), reverse=True)
+    elif sort_by == "Day Chg % ↓":
+        matched.sort(key=lambda x: (x["day_change_pct"], x["vol_vs_20"]), reverse=True)
+    elif sort_by == "Burst ↓":
+        matched.sort(key=lambda x: (x.get("burst_power", 0), x["vol_vs_20"]), reverse=True)
+    else:
+        matched.sort(key=lambda x: (x["consec_vol_days"], x["vol_vs_20"]), reverse=True)
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Stocks Found", len(matched), f"of {len(all_rows)} scanned")
+    k2.metric("4+ Day Vol Streak", sum(1 for r in matched if r["consec_vol_days"] >= 4))
+    k3.metric("Vol ≥ 2x Avg", sum(1 for r in matched if r["vol_vs_20"] >= 2.0))
+    k4.metric("Pocket Pivots Today", sum(1 for r in matched if r.get("is_pocket_pivot")))
+
+    disp = matched[:top_n]
+    st.caption(f"Showing **{len(disp)}** of **{len(matched)}** stocks with ≥ {min_consec} consecutive rising volume days and Vol ≥ {min_ratio:.1f}x 20d avg.")
+    if not disp:
+        st.info("No stocks matched. Try lowering Min Consec Days to 2 or Min Vol / 20d Avg to 1.0.")
+        return
+
+    _render_export_bar(disp, "increasing_volume_stocks", "vr")
+    _render_universe_table(disp, mode="volume")
+
+
+# ---------------------------------------------------------------------------
+# Tab 2: 🟡 NR7 & Low Squeeze (All Stocks)
+# ---------------------------------------------------------------------------
+
+def render_nr_low_sqz() -> None:
+    st.markdown("### 🟡 NR7 & Low Squeeze Scanner (All Stocks)")
+    st.markdown(
+        "<p style='font-size:0.9rem;color:#94a3b8;margin-top:-6px;'>"
+        "Every stock across the full NSE Top-1000/1500 universe currently showing an <b>NR7</b> narrow-range candle "
+        "and/or <b>🟡 Low Sqz</b> (early Bollinger Band inside Keltner 2.0x compression)."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    c1, c2, c3, c4, c5, c6 = st.columns([2.0, 1.3, 1.3, 1.5, 1.8, 1.2])
+    with c1:
+        mode_sel = st.selectbox(
+            "Filter Type:",
+            ["All (NR7 or Low Sqz)", "NR7 Only", "🟡 Low Sqz Only", "Both (NR7 + Low Sqz)"],
+            key="nrl_mode",
+        )
+    with c2:
+        min_ratio = st.number_input("Min Vol / 20d Avg:", min_value=0.0, max_value=10.0, value=0.0, step=0.2, key="nrl_vol")
+    with c3:
+        max_price = st.number_input("Max Price (₹, 0=All):", min_value=0, value=0, step=100, key="nrl_price")
+    with c4:
+        top_n = st.selectbox("Show Rows:", [100, 250, 500, 1000], index=1, key="nrl_topn")
+    with c5:
+        sort_by = st.selectbox("Sort By:", ["NR7 + Low Sqz First", "ADR% ↑ (Tightest)", "Burst ↓", "Vol / 20d Avg ↓", "Day Chg % ↓"], key="nrl_sort")
+    with c6:
+        st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+        refresh = st.button("🔄 Refresh", key="nrl_refresh_btn", use_container_width=True)
+
+    search_q = st.text_input("🔍 Search Symbol / Sector:", "", placeholder="e.g. TRENT, IT...", key="nrl_search").strip().upper()
+
+    all_rows = _get_universe_rows(refresh)
+    base = _apply_common_filters(all_rows, search_q, float(max_price), min_vol_ratio=float(min_ratio))
+
+    if mode_sel == "NR7 Only":
+        matched = [r for r in base if r.get("is_nr7")]
+    elif mode_sel == "🟡 Low Sqz Only":
+        matched = [r for r in base if r.get("sqz_state") == "🟡 Low Sqz"]
+    elif mode_sel == "Both (NR7 + Low Sqz)":
+        matched = [r for r in base if r.get("is_nr7") and r.get("sqz_state") == "🟡 Low Sqz"]
+    else:
+        matched = [r for r in base if r.get("is_nr7") or r.get("sqz_state") == "🟡 Low Sqz"]
+
+    if sort_by == "ADR% ↑ (Tightest)":
+        matched.sort(key=lambda x: (x.get("adr_pct", 999.0), -int(bool(x.get("is_nr7")))))
+    elif sort_by == "Burst ↓":
+        matched.sort(key=lambda x: (x.get("burst_power", 0), x["vol_vs_20"]), reverse=True)
+    elif sort_by == "Vol / 20d Avg ↓":
+        matched.sort(key=lambda x: x["vol_vs_20"], reverse=True)
+    elif sort_by == "Day Chg % ↓":
+        matched.sort(key=lambda x: x["day_change_pct"], reverse=True)
+    else:
+        matched.sort(
+            key=lambda x: (
+                int(bool(x.get("is_nr7"))) + int(x.get("sqz_state") == "🟡 Low Sqz"),
+                x.get("burst_power", 0),
+                x["vol_vs_20"],
+            ),
+            reverse=True,
+        )
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Total Matched", len(matched), f"of {len(all_rows)} scanned")
+    k2.metric("NR7 Candles", sum(1 for r in matched if r.get("is_nr7")))
+    k3.metric("🟡 Low Sqz", sum(1 for r in matched if r.get("sqz_state") == "🟡 Low Sqz"))
+    k4.metric("Both NR7 + Low Sqz", sum(1 for r in matched if r.get("is_nr7") and r.get("sqz_state") == "🟡 Low Sqz"))
+
+    disp = matched[:top_n]
+    st.caption(f"Showing **{len(disp)}** of **{len(matched)}** stocks.")
+    if not disp:
+        st.info("No stocks matched current filters.")
+        return
+
+    _render_export_bar(disp, "nr7_low_squeeze_all", "nrl")
+    _render_universe_table(disp, mode="squeeze")
+
+
+# ---------------------------------------------------------------------------
+# Tab 3: 🔥 High & Mid Squeeze (All Stocks)
+# ---------------------------------------------------------------------------
+
+def render_high_mid_sqz() -> None:
+    st.markdown("### 🔥 High & Mid Squeeze Scanner (All Stocks)")
+    st.markdown(
+        "<p style='font-size:0.9rem;color:#94a3b8;margin-top:-6px;'>"
+        "Every stock across the full NSE Top-1000/1500 universe currently in tight volatility compression: "
+        "<b>🔴 High Sqz</b> (BB inside 1.0x KC) or <b>🟠 Mid Sqz</b> (BB inside 1.5x KC)."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    c1, c2, c3, c4, c5, c6 = st.columns([2.0, 1.3, 1.3, 1.5, 1.8, 1.2])
+    with c1:
+        tier_sel = st.selectbox(
+            "Squeeze Tier:",
+            ["All (High + Mid Sqz)", "🔴 High Sqz Only", "🟠 Mid Sqz Only", "NR7 + High/Mid Sqz"],
+            key="hms_tier",
+        )
+    with c2:
+        min_burst = st.number_input("Min Burst Power:", min_value=0, max_value=100, value=0, step=5, key="hms_burst")
+    with c3:
+        max_price = st.number_input("Max Price (₹, 0=All):", min_value=0, value=0, step=100, key="hms_price")
+    with c4:
+        top_n = st.selectbox("Show Rows:", [100, 250, 500, 1000], index=1, key="hms_topn")
+    with c5:
+        sort_by = st.selectbox("Sort By:", ["High Sqz First", "Burst ↓", "ADR% ↑ (Tightest)", "Vol / 20d Avg ↓", "Day Chg % ↓"], key="hms_sort")
+    with c6:
+        st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+        refresh = st.button("🔄 Refresh", key="hms_refresh_btn", use_container_width=True)
+
+    search_q = st.text_input("🔍 Search Symbol / Sector:", "", placeholder="e.g. HAL, CAPITAL GOODS...", key="hms_search").strip().upper()
+
+    all_rows = _get_universe_rows(refresh)
+    base = _apply_common_filters(all_rows, search_q, float(max_price), min_burst=int(min_burst))
+
+    if tier_sel == "🔴 High Sqz Only":
+        matched = [r for r in base if r.get("sqz_state") == "🔴 High Sqz"]
+    elif tier_sel == "🟠 Mid Sqz Only":
+        matched = [r for r in base if r.get("sqz_state") == "🟠 Mid Sqz"]
+    elif tier_sel == "NR7 + High/Mid Sqz":
+        matched = [r for r in base if r.get("is_nr7") and r.get("sqz_state") in ("🔴 High Sqz", "🟠 Mid Sqz")]
+    else:
+        matched = [r for r in base if r.get("sqz_state") in ("🔴 High Sqz", "🟠 Mid Sqz")]
+
+    if sort_by == "Burst ↓":
+        matched.sort(key=lambda x: (x.get("burst_power", 0), x["vol_vs_20"]), reverse=True)
+    elif sort_by == "ADR% ↑ (Tightest)":
+        matched.sort(key=lambda x: x.get("adr_pct", 999.0))
+    elif sort_by == "Vol / 20d Avg ↓":
+        matched.sort(key=lambda x: x["vol_vs_20"], reverse=True)
+    elif sort_by == "Day Chg % ↓":
+        matched.sort(key=lambda x: x["day_change_pct"], reverse=True)
+    else:
+        matched.sort(
+            key=lambda x: (
+                2 if x.get("sqz_state") == "🔴 High Sqz" else 1,
+                int(bool(x.get("is_nr7"))),
+                x.get("burst_power", 0),
+            ),
+            reverse=True,
+        )
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Total High/Mid Sqz", len(matched), f"of {len(all_rows)} scanned")
+    k2.metric("🔴 High Sqz", sum(1 for r in matched if r.get("sqz_state") == "🔴 High Sqz"))
+    k3.metric("🟠 Mid Sqz", sum(1 for r in matched if r.get("sqz_state") == "🟠 Mid Sqz"))
+    k4.metric("With NR7 + Coil", sum(1 for r in matched if r.get("is_nr7")))
+
+    disp = matched[:top_n]
+    st.caption(f"Showing **{len(disp)}** of **{len(matched)}** stocks.")
+    if not disp:
+        st.info("No stocks matched current filters.")
+        return
+
+    _render_export_bar(disp, "high_mid_squeeze_all", "hms")
+    _render_universe_table(disp, mode="squeeze")
+
+
+# ---------------------------------------------------------------------------
+# Tab 4: 🟢 Squeeze Fired (All Stocks)
+# ---------------------------------------------------------------------------
+
+def render_fired_sqz() -> None:
+    st.markdown("### 🟢 Squeeze Fired Scanner (All Stocks)")
+    st.markdown(
+        "<p style='font-size:0.9rem;color:#94a3b8;margin-top:-6px;'>"
+        "Every stock across the full NSE Top-1000/1500 universe where the squeeze has <b>🟢 Fired</b> "
+        "(Bollinger Bands expanding outside Keltner Channel 2.0x)."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    c1, c2, c3, c4, c5, c6 = st.columns([2.2, 1.2, 1.3, 1.4, 1.7, 1.2])
+    with c1:
+        dir_sel = st.selectbox(
+            "Fired Filter:",
+            ["All Fired", "Bullish Fired (Day Chg > 0%)", "Bullish + Vol ≥ 1.5x Avg", "NR7 + Fired"],
+            index=1,
+            key="fsq_dir",
+        )
+    with c2:
+        min_burst = st.number_input("Min Burst:", min_value=0, max_value=100, value=0, step=5, key="fsq_burst")
+    with c3:
+        max_price = st.number_input("Max Price (₹, 0=All):", min_value=0, value=0, step=100, key="fsq_price")
+    with c4:
+        top_n = st.selectbox("Show Rows:", [100, 250, 500, 1000], index=1, key="fsq_topn")
+    with c5:
+        sort_by = st.selectbox("Sort By:", ["Vol / 20d Avg ↓", "Day Chg % ↓", "Burst ↓", "Consec Vol Days ↓"], key="fsq_sort")
+    with c6:
+        st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+        refresh = st.button("🔄 Refresh", key="fsq_refresh_btn", use_container_width=True)
+
+    search_q = st.text_input("🔍 Search Symbol / Sector:", "", placeholder="e.g. RELIANCE, AUTO...", key="fsq_search").strip().upper()
+
+    all_rows = _get_universe_rows(refresh)
+    base = _apply_common_filters(all_rows, search_q, float(max_price), min_burst=int(min_burst))
+    matched = [r for r in base if r.get("sqz_state") == "🟢 Fired"]
+
+    if dir_sel == "Bullish Fired (Day Chg > 0%)":
+        matched = [r for r in matched if r["day_change_pct"] > 0]
+    elif dir_sel == "Bullish + Vol ≥ 1.5x Avg":
+        matched = [r for r in matched if r["day_change_pct"] > 0 and r["vol_vs_20"] >= 1.5]
+    elif dir_sel == "NR7 + Fired":
+        matched = [r for r in matched if r.get("is_nr7")]
+
+    if sort_by == "Day Chg % ↓":
+        matched.sort(key=lambda x: (x["day_change_pct"], x["vol_vs_20"]), reverse=True)
+    elif sort_by == "Burst ↓":
+        matched.sort(key=lambda x: (x.get("burst_power", 0), x["vol_vs_20"]), reverse=True)
+    elif sort_by == "Consec Vol Days ↓":
+        matched.sort(key=lambda x: (x["consec_vol_days"], x["vol_vs_20"]), reverse=True)
+    else:
+        matched.sort(key=lambda x: (x["vol_vs_20"], x["day_change_pct"]), reverse=True)
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("🟢 Fired Stocks", len(matched), f"of {len(all_rows)} scanned")
+    k2.metric("Bullish Fired (>0%)", sum(1 for r in matched if r["day_change_pct"] > 0))
+    k3.metric("Pocket Pivots", sum(1 for r in matched if r.get("is_pocket_pivot")))
+    k4.metric("Vol ≥ 1.5x Avg", sum(1 for r in matched if r["vol_vs_20"] >= 1.5))
+
+    disp = matched[:top_n]
+    st.caption(f"Showing **{len(disp)}** of **{len(matched)}** stocks.")
+    if not disp:
+        st.info("No stocks matched current filters.")
+        return
+
+    _render_export_bar(disp, "squeeze_fired_all", "fsq")
+    _render_universe_table(disp, mode="squeeze")

@@ -2326,8 +2326,8 @@ if run_full or run_sma:
             st.session_state.flat_base_results = flat_base_list
             st.session_state.hh_hl_results = hh_hl_list
             st.session_state.hh_hl_weekly_results = hh_hl_weekly_list
-            # Clear on-demand tab caches so Manas Arora VCP & 2x Multibagger Base re-scan fresh data
-            for _k in [k for k in list(st.session_state.keys()) if k.startswith("ma_vcp_") or k.startswith("mb_cache_")]:
+            # Clear on-demand tab caches so Manas Arora VCP, 2x Multibagger Base & Universe Volume/Squeeze re-scan fresh data
+            for _k in [k for k in list(st.session_state.keys()) if k.startswith("ma_vcp_") or k.startswith("mb_cache_") or k == "_all_universe_vol_sqz_rows"]:
                 del st.session_state[_k]
             st.session_state.near_30sma_results = near_30sma_list
             st.session_state.near_30sma_weekly_results = near_30sma_weekly_list
@@ -2526,22 +2526,24 @@ scan_data = st.session_state.scan_results
 
 (tab_results, tab_detail, tab_screener, tab_watchlist, tab_breadth, tab_atlas, tab_swing_finalists, tab_multibagger, tab_ai, tab_sma, tab_sma65,
  tab_macross, tab_wave, tab_minervini, tab_monthly, tab_weekly, tab_history,
- tab_vcs, tab_vcp, tab_stage2, tab_vpa, tab_pva_matrix, tab_alerts, tab_volprofile, tab_support, tab_rsi_wt, tab_ema_support, tab_stage_analysis, tab_vpa_squeeze, tab_flat_base, tab_near_30sma, tab_hh_hl) = st.tabs([
+ tab_vcs, tab_vcp, tab_stage2, tab_vpa, tab_pva_matrix, tab_alerts, tab_volprofile, tab_ema_support, tab_stage_analysis, tab_vpa_squeeze, tab_flat_base, tab_near_30sma, tab_hh_hl,
+ tab_vol_ramp, tab_nr_low_sqz, tab_high_mid_sqz, tab_fired_sqz) = st.tabs([
     "📊 Results", "📈 Detail", "🔍 Screener Check", "📋 Watchlist", "🌐 Breadth Ledger", "📊 1M & 3M Atlas", "🚀 Manas Arora VCP", "💎 2x Multibagger Base", "🤖 AI Pattern",
     "📈 20&50 SMA", "🛡️ 65 SMA", "🔄 MA Cross",
     "🌊 Wave", "🏆 Minervini", "📅 Monthly", "📈 Weekly",
     "📅 History", "📉 Dan Zanger Scanner", "🎯 VCP+Minervini", "🚀 Stage2 Brk",
-    "🚥 VPA", "🔬 PVA Matrix", "🔄 Alerts", "📊 Vol Profile", "🛡️ Support", "🎯 RSI Oversold", "📈 9/21 EMA Support", "🏆 Stage Analysis", "📉 VPA Squeeze", "📦 Flat Base Squeeze", "📉 Near 30 SMA", "📈 HH/HL Uptrend"
+    "🚥 VPA", "🔬 PVA Matrix", "🔄 Alerts", "📊 Vol Profile", "📈 9/21 EMA Support", "🏆 Stage Analysis", "📉 VPA Squeeze", "📦 Flat Base Squeeze", "📉 Near 30 SMA", "📈 HH/HL Uptrend",
+    "📈 Increasing Volume", "🟡 NR & Low Sqz", "🔥 High & Mid Sqz", "🟢 Sqz Fired"
 ])
 
-def _render_tab_safe(tab_container, module_name: str, label: str) -> None:
+def _render_tab_safe(tab_container, module_name: str, label: str, func_name: str = "render") -> None:
     """Render a tab module inside an error boundary so one tab failure never blanks later tabs."""
     import importlib
     import traceback
     with tab_container:
         try:
             mod = importlib.import_module(module_name)
-            mod.render()
+            getattr(mod, func_name)()
         except Exception as exc:
             st.error(f"⚠️ Failed to load **{label}**: {exc}")
             st.code(traceback.format_exc())
@@ -3305,16 +3307,6 @@ _render_tab_safe(tab_alerts, "tabs.tab_alerts", "Alerts")
 _render_tab_safe(tab_volprofile, "tabs.tab_volprofile", "Vol Profile")
 
 # ==============================================================================
-# TAB 21: SUPPORT BOUNCE — Stocks at Historical Support + RSI Oversold
-# ==============================================================================
-_render_tab_safe(tab_support, "tabs.tab_support", "Support")
-
-# ==============================================================================
-# TAB 22: RSI OVERSOLD SCANNER
-# ==============================================================================
-_render_tab_safe(tab_rsi_wt, "tabs.tab_rsi_wt", "RSI Oversold")
-
-# ==============================================================================
 # TAB: 9/21 EMA SUPPORT
 # ==============================================================================
 _render_tab_safe(tab_ema_support, "tabs.tab_ema_support", "9/21 EMA Support")
@@ -3328,6 +3320,14 @@ _render_tab_safe(tab_stage_analysis, "tabs.tab_stage_analysis", "Stage Analysis"
 # TAB: HIGHER HIGH & HIGHER LOW (HH/HL) UPTREND SCANNER
 # ==============================================================================
 _render_tab_safe(tab_hh_hl, "tabs.tab_hh_hl", "HH/HL Uptrend")
+
+# ==============================================================================
+# TABS: FULL-UNIVERSE INCREASING VOLUME & SQUEEZE SCANNERS
+# ==============================================================================
+_render_tab_safe(tab_vol_ramp, "tabs.tab_volume_squeeze", "Increasing Volume", "render_increasing_volume")
+_render_tab_safe(tab_nr_low_sqz, "tabs.tab_volume_squeeze", "NR & Low Sqz", "render_nr_low_sqz")
+_render_tab_safe(tab_high_mid_sqz, "tabs.tab_volume_squeeze", "High & Mid Sqz", "render_high_mid_sqz")
+_render_tab_safe(tab_fired_sqz, "tabs.tab_volume_squeeze", "Sqz Fired", "render_fired_sqz")
 
 
 

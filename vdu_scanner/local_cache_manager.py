@@ -12,7 +12,7 @@ CACHE_TTL_SECONDS = 8 * 3600
 # in the same page load share one Neon round-trip instead of repeating it 4x.
 _BULK_MEM_LOCK = threading.Lock()
 _BULK_MEM_CACHE: dict[tuple, tuple[float, dict]] = {}
-_BULK_MEM_TTL = 120.0
+_BULK_MEM_TTL = 600.0
 
 
 def invalidate_bulk_mem_cache() -> None:
