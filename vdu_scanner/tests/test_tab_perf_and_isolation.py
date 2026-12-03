@@ -96,3 +96,18 @@ def test_merge_recent_bars_repairs_missing_day_and_overwrites_intraday_close():
     prev_c, last_c = float(merged["Close"].iloc[-2]), float(merged["Close"].iloc[-1])
     assert round((last_c - prev_c) / prev_c * 100.0, 2) == -5.23
 
+
+def test_filter_atlas_rows_excludes_deep_1m_drawdowns():
+    """Stocks 20%-30% off 1M high must be excluded when max_off_1m_high=15%."""
+    from tabs.tab_atlas_momentum import filter_atlas_rows
+
+    rows = [
+        {"symbol": "RAYMOND", "sector": "Textiles", "cmp": 1300.0, "ret_1m": 18.0, "ret_3m": 111.8, "off_1m_high": -2.86, "closes_below_50ma": 0},
+        {"symbol": "ONELIFECAP", "sector": "Fin", "cmp": 61.5, "ret_1m": 15.9, "ret_3m": 95.5, "off_1m_high": -13.30, "closes_below_50ma": 1},
+        {"symbol": "SHUKRAPHAR", "sector": "Pharma", "cmp": 84.0, "ret_1m": 12.2, "ret_3m": 89.7, "off_1m_high": -21.76, "closes_below_50ma": 2},
+        {"symbol": "CRASHED", "sector": "Auto", "cmp": 100.0, "ret_1m": 10.0, "ret_3m": 50.0, "off_1m_high": -28.50, "closes_below_50ma": 5},
+    ]
+    out = filter_atlas_rows(rows, min_1m=5.0, min_3m=15.0, max_off_1m_high=15.0)
+    assert [r["symbol"] for r in out] == ["RAYMOND", "ONELIFECAP"]
+
+

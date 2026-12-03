@@ -94,6 +94,32 @@ def compute_atlas_momentum_rows(min_1m: float = 0.0, min_3m: float = 0.0) -> lis
     return rows
 
 
+def filter_atlas_rows(
+    all_rows: list[dict],
+    min_1m: float = 5.0,
+    min_3m: float = 15.0,
+    max_off_1m_high: float = 15.0,
+    max_price: float = 0.0,
+    only_est_trend: bool = False,
+    search_q: str = "",
+) -> list[dict]:
+    """Filter Atlas momentum rows by 1M/3M return, max drawdown from 1M high, price, 50MA trend, and query."""
+    out = []
+    for r in all_rows:
+        if r["ret_1m"] < min_1m or r["ret_3m"] < min_3m:
+            continue
+        if max_off_1m_high > 0 and r.get("off_1m_high", 0.0) < -abs(max_off_1m_high):
+            continue
+        if max_price > 0 and r["cmp"] > max_price:
+            continue
+        if only_est_trend and r.get("closes_below_50ma", 50) > 2:
+            continue
+        if search_q and search_q not in r["symbol"] and search_q not in r.get("sector", "").upper():
+            continue
+        out.append(r)
+    return out
+
+
 def render():
     st.markdown("### 📊 1M & 3M Momentum Atlas (Chartink Style)")
     st.markdown(
@@ -118,24 +144,37 @@ def render():
     with f6:
         top_n = st.selectbox("Show Rows:", [50, 100, 250, 500], index=0, key="atlas_topn")
 
-    only_est_trend = st.checkbox(
-        "🛡️ Established Trend Only: Never / barely closed below 50 SMA in last 50 days (≤ 2 closes below 50MA)",
-        value=False,
-        key="atlas_est_50ma",
-    )
+    r2_c1, r2_c2 = st.columns([2.3, 1.4])
+    with r2_c1:
+        only_est_trend = st.checkbox(
+            "🛡️ Established Trend Only: Never / barely closed below 50 SMA in last 50 days (≤ 2 closes below 50MA)",
+            value=False,
+            key="atlas_est_50ma",
+        )
+    with r2_c2:
+        max_off_1m = st.slider(
+            "Max Off 1M High (%):",
+            min_value=5.0, max_value=50.0, value=15.0, step=1.0,
+            key="atlas_max_off_1m",
+            help="Exclude stocks down more than this % from their 1-Month High (default 15% excludes -20%/-25%/-30% pullbacks).",
+        )
 
     if st.button("🔄 Refresh Atlas Data", key="atlas_refresh_btn") or "atlas_rows_cache" not in st.session_state:
         with st.spinner("Computing 1M% & 3M% momentum across NSE Top-1000..."):
             st.session_state["atlas_rows_cache"] = compute_atlas_momentum_rows(min_1m=-999.0, min_3m=-999.0)
 
     all_rows = st.session_state.get("atlas_rows_cache", [])
-    filtered = [
-        r for r in all_rows
-        if r["ret_1m"] >= min_1m and r["ret_3m"] >= min_3m
-        and (max_price <= 0 or r["cmp"] <= max_price)
-        and (not only_est_trend or r.get("closes_below_50ma", 50) <= 2)
-        and (not search_q or search_q in r["symbol"] or search_q in r["sector"].upper())
-    ]
+    g_max = float(st.session_state.get("global_max_cmp", 0) or 0)
+    eff_max = min(float(max_price), g_max) if (max_price > 0 and g_max > 0) else (float(max_price) or g_max)
+    filtered = filter_atlas_rows(
+        all_rows,
+        min_1m=min_1m,
+        min_3m=min_3m,
+        max_off_1m_high=float(max_off_1m),
+        max_price=eff_max,
+        only_est_trend=only_est_trend,
+        search_q=search_q,
+    )
 
     if sort_by == "1M % ↓":
         filtered.sort(key=lambda x: x["ret_1m"], reverse=True)
