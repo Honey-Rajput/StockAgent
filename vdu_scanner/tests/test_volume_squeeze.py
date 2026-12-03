@@ -6,6 +6,8 @@ import pandas as pd
 from tabs.tab_volume_squeeze import (
     compute_volume_ramp_metrics,
     scan_all_stocks_volume_and_squeeze,
+    compute_tab_rank_score,
+    rank_and_sort_rows,
 )
 
 
@@ -70,3 +72,25 @@ def test_scan_all_stocks_captures_high_squeeze_and_fired():
     assert by_sym["HIGHCOIL"]["sqz_state"] in ("🔴 High Sqz", "🟠 Mid Sqz")
     assert by_sym["FIREDUP"]["sqz_state"] == "🟢 Fired"
     assert by_sym["FIREDUP"]["vol_vs_20"] >= 3.5
+
+
+def test_rank_and_sort_rows_assigns_1_based_ranks_and_orders_correctly():
+    strong_vol = {
+        "symbol": "STRONG", "consec_vol_days": 5, "vol_vs_20": 3.5, "day_change_pct": 4.2,
+        "is_pocket_pivot": True, "pp_count_20d": 3, "burst_power": 20,
+        "up_dot_count": 2, "down_dot_count": 0, "adr_pct": 2.5,
+        "is_nr7": True, "sqz_state": "🔴 High Sqz",
+    }
+    weak_vol = {
+        "symbol": "WEAK", "consec_vol_days": 2, "vol_vs_20": 1.1, "day_change_pct": 0.2,
+        "is_pocket_pivot": False, "pp_count_20d": 0, "burst_power": 2,
+        "up_dot_count": 0, "down_dot_count": 1, "adr_pct": 7.5,
+        "is_nr7": False, "sqz_state": "🟠 Mid Sqz",
+    }
+    for kind in ("volume", "nr_low", "high_mid", "fired"):
+        assert compute_tab_rank_score(strong_vol, kind) > compute_tab_rank_score(weak_vol, kind)
+        ranked = rank_and_sort_rows([weak_vol, strong_vol], tab_kind=kind, sort_by="🏆 Rank Score ↓")
+        assert [r["symbol"] for r in ranked] == ["STRONG", "WEAK"]
+        assert [r["rank"] for r in ranked] == [1, 2]
+        assert ranked[0]["rank_score"] > ranked[1]["rank_score"]
+

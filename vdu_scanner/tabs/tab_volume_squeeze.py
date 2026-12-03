@@ -138,6 +138,110 @@ def scan_all_stocks_volume_and_squeeze(symbols: list[str] | None = None) -> list
 
 
 # ---------------------------------------------------------------------------
+# Ranking & Scoring Helpers (0-100 composite score tailored to each tab)
+# ---------------------------------------------------------------------------
+
+def compute_tab_rank_score(row: dict, tab_kind: str) -> float:
+    """
+    Compute a 0-100 ranking score tailored to each scanner tab:
+      - 'volume':   consecutive vol days, vol vs 20d avg, price up, pocket pivot, burst/dots
+      - 'nr_low':   NR7+Low Sqz combo, tight ADR%, burst DNA, pocket pivot/vol, up-dots bias
+      - 'high_mid': High vs Mid squeeze tightness, NR7 bonus, burst DNA, PP/vol streak, low ADR%
+      - 'fired':    volume thrust vs 20d avg, bullish price change / NR7 continuation, PP, burst
+    """
+    consec = int(row.get("consec_vol_days", 0) or 0)
+    vr20 = float(row.get("vol_vs_20", 0.0) or 0.0)
+    chg = float(row.get("day_change_pct", 0.0) or 0.0)
+    is_pp = bool(row.get("is_pocket_pivot", False))
+    pp_cnt = int(row.get("pp_count_20d", 0) or 0)
+    burst = float(row.get("burst_power", 0) or 0)
+    up_dots = int(row.get("up_dot_count", 0) or 0)
+    dn_dots = int(row.get("down_dot_count", 0) or 0)
+    adr = float(row.get("adr_pct", 0.0) or 0.0)
+    is_nr7 = bool(row.get("is_nr7", False))
+    sqz = str(row.get("sqz_state", ""))
+
+    if tab_kind == "volume":
+        s_streak = min(30.0, consec * 6.0)
+        s_vol = min(25.0, max(0.0, (vr20 - 1.0) * 10.0))
+        s_price = 15.0 if chg >= 3.0 else (10.0 if chg >= 1.0 else (5.0 if chg > 0.0 else 0.0))
+        s_pp = 15.0 if is_pp else min(10.0, pp_cnt * 2.0)
+        s_dna = min(10.0, burst * 0.5) + min(5.0, up_dots * 2.5)
+        total = s_streak + s_vol + s_price + s_pp + s_dna
+    elif tab_kind == "nr_low":
+        if is_nr7 and sqz == "🟡 Low Sqz":
+            s_sqz = 35.0
+        elif is_nr7:
+            s_sqz = 22.0
+        else:
+            s_sqz = 20.0
+        s_tight = max(0.0, min(20.0, 22.0 - adr * 2.5)) if adr > 0 else 10.0
+        s_burst = min(20.0, burst * 0.8)
+        s_pp = (10.0 if is_pp else min(6.0, pp_cnt * 1.5)) + min(5.0, vr20 * 2.5)
+        s_dots = min(10.0, max(0, up_dots - dn_dots) * 4.0)
+        total = s_sqz + s_tight + s_burst + s_pp + s_dots
+    elif tab_kind == "high_mid":
+        s_sqz = 35.0 if sqz == "🔴 High Sqz" else 22.0
+        s_nr7 = 15.0 if is_nr7 else 0.0
+        s_burst = min(25.0, burst)
+        s_pp = (10.0 if is_pp else min(6.0, pp_cnt * 1.5)) + min(5.0, consec * 1.5)
+        s_tight = max(0.0, min(10.0, 12.0 - adr * 1.5)) if adr > 0 else 5.0
+        total = s_sqz + s_nr7 + s_burst + s_pp + s_tight
+    else:  # 'fired'
+        s_vol = min(30.0, max(0.0, (vr20 - 0.8) * 12.0))
+        s_mom = min(25.0, max(0.0, chg * 4.0))
+        if is_nr7 and chg >= 0.0:
+            s_mom = max(s_mom, 14.0)
+        s_pp = 15.0 if is_pp else min(9.0, pp_cnt * 2.0)
+        s_burst = min(20.0, burst * 0.8)
+        s_streak = min(10.0, consec * 2.5)
+        total = s_vol + s_mom + s_pp + s_burst + s_streak
+
+    return round(max(0.0, min(100.0, total)), 1)
+
+
+def rank_and_sort_rows(rows: list[dict], tab_kind: str, sort_by: str) -> list[dict]:
+    """Attach `rank_score`, sort by selected criterion, and assign 1-based `rank`."""
+    scored = [{**r, "rank_score": compute_tab_rank_score(r, tab_kind)} for r in rows]
+
+    if sort_by == "Vol / 20d Avg ↓":
+        scored.sort(key=lambda x: (x["vol_vs_20"], x["rank_score"]), reverse=True)
+    elif sort_by == "Consec Days ↓":
+        scored.sort(key=lambda x: (x["consec_vol_days"], x["vol_vs_20"], x["rank_score"]), reverse=True)
+    elif sort_by == "Consec Vol Days ↓":
+        scored.sort(key=lambda x: (x["consec_vol_days"], x["vol_vs_20"], x["rank_score"]), reverse=True)
+    elif sort_by == "Day Chg % ↓":
+        scored.sort(key=lambda x: (x["day_change_pct"], x["vol_vs_20"]), reverse=True)
+    elif sort_by == "Burst ↓":
+        scored.sort(key=lambda x: (x.get("burst_power", 0), x["rank_score"]), reverse=True)
+    elif sort_by == "ADR% ↑ (Tightest)":
+        scored.sort(key=lambda x: (x.get("adr_pct", 999.0), -x["rank_score"]))
+    elif sort_by == "NR7 + Low Sqz First":
+        scored.sort(
+            key=lambda x: (
+                int(bool(x.get("is_nr7"))) + int(x.get("sqz_state") == "🟡 Low Sqz"),
+                x["rank_score"],
+            ),
+            reverse=True,
+        )
+    elif sort_by == "High Sqz First":
+        scored.sort(
+            key=lambda x: (
+                2 if x.get("sqz_state") == "🔴 High Sqz" else 1,
+                int(bool(x.get("is_nr7"))),
+                x["rank_score"],
+            ),
+            reverse=True,
+        )
+    else:  # "🏆 Rank Score ↓" (default)
+        scored.sort(key=lambda x: (x["rank_score"], x["vol_vs_20"], x["day_change_pct"]), reverse=True)
+
+    for rank_num, r in enumerate(scored, 1):
+        r["rank"] = rank_num
+    return scored
+
+
+# ---------------------------------------------------------------------------
 # Shared UI / Table Helpers
 # ---------------------------------------------------------------------------
 
@@ -158,6 +262,9 @@ def _render_export_bar(rows: list[dict], file_prefix: str, key_prefix: str) -> N
     c1, c2, _ = st.columns([1.6, 2.0, 5.0])
     with c1:
         export_df = pd.DataFrame(rows)
+        front_cols = [c for c in ("rank", "symbol", "rank_score", "sector", "cmp", "day_change_pct") if c in export_df.columns]
+        other_cols = [c for c in export_df.columns if c not in front_cols]
+        export_df = export_df[front_cols + other_cols].rename(columns={"rank": "Rank", "rank_score": "Rank Score"})
         st.download_button(
             "📥 Export CSV",
             export_df.to_csv(index=False).encode("utf-8"),
@@ -183,6 +290,15 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
     """
     rows_html: list[str] = []
     for idx, r in enumerate(rows, 1):
+        rank_num = int(r.get("rank", idx))
+        rank_badge = (
+            "🥇 #1" if rank_num == 1 else ("🥈 #2" if rank_num == 2 else ("🥉 #3" if rank_num == 3 else f"#{rank_num}"))
+        )
+        rank_col = "#fbbf24" if rank_num <= 3 else "#94a3b8"
+        r_score = float(r.get("rank_score", 0.0))
+        sc_col = "#00e676" if r_score >= 70 else ("#38bdf8" if r_score >= 50 else "#fbbf24")
+        sc_bg = "rgba(0,230,118,0.14)" if r_score >= 70 else ("rgba(56,189,248,0.14)" if r_score >= 50 else "rgba(251,191,36,0.12)")
+
         sym = r["symbol"]
         tv_link = f"https://in.tradingview.com/chart/?symbol=NSE:{sym}"
         consec = r["consec_vol_days"]
@@ -215,7 +331,10 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
 
         rows_html.append(
             f'<tr style="border-bottom:1px solid rgba(255,255,255,0.05);">'
-            f'<td style="padding:8px;text-align:center;color:#64748b;font-weight:600;">{idx}</td>'
+            f'<td style="padding:8px;text-align:center;color:{rank_col};font-weight:800;white-space:nowrap;">{rank_badge}</td>'
+            f'<td style="padding:8px;text-align:center;">'
+            f'<span style="background:{sc_bg};color:{sc_col};border:1px solid {sc_col};'
+            f'padding:2px 7px;border-radius:4px;font-weight:800;font-size:0.78rem;">{r_score:.1f}</span></td>'
             f'<td style="padding:8px;"><a href="{tv_link}" target="_blank" '
             f'style="color:#38bdf8;font-weight:800;text-decoration:none;">{sym} ↗</a>'
             f'<div style="font-size:0.7rem;color:#64748b;">{r.get("sector", "Unknown")}</div></td>'
@@ -248,7 +367,8 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
         '<table style="width:100%;border-collapse:collapse;font-size:0.83rem;">'
         '<thead><tr style="background:rgba(255,255,255,0.04);border-bottom:1px solid rgba(255,255,255,0.12);'
         'color:#94a3b8;text-transform:uppercase;font-size:0.72rem;">'
-        '<th style="padding:10px 8px;text-align:center;">#</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#fbbf24;">Rank</th>'
+        '<th style="padding:10px 8px;text-align:center;color:#00e676;">Score</th>'
         '<th style="padding:10px 8px;text-align:left;">Stock</th>'
         '<th style="padding:10px 8px;text-align:right;">CMP</th>'
         '<th style="padding:10px 8px;text-align:center;">Day Chg %</th>'
@@ -311,7 +431,7 @@ def render_increasing_volume() -> None:
     with c4:
         max_price = st.number_input("Max Price (₹, 0=All):", min_value=0, value=0, step=100, key="vr_max_price")
     with c5:
-        sort_by = st.selectbox("Sort By:", ["Consec Days ↓", "Vol / 20d Avg ↓", "Day Chg % ↓", "Burst ↓"], key="vr_sort")
+        sort_by = st.selectbox("Rank / Sort By:", ["🏆 Rank Score ↓", "Consec Days ↓", "Vol / 20d Avg ↓", "Day Chg % ↓", "Burst ↓"], key="vr_sort")
     with c6:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         refresh = st.button("🔄 Refresh", key="vr_refresh_btn", use_container_width=True)
@@ -332,14 +452,7 @@ def render_increasing_volume() -> None:
     elif price_mode == "Strong Up (≥ +2%)":
         matched = [r for r in matched if r["day_change_pct"] >= 2.0]
 
-    if sort_by == "Vol / 20d Avg ↓":
-        matched.sort(key=lambda x: (x["vol_vs_20"], x["consec_vol_days"]), reverse=True)
-    elif sort_by == "Day Chg % ↓":
-        matched.sort(key=lambda x: (x["day_change_pct"], x["vol_vs_20"]), reverse=True)
-    elif sort_by == "Burst ↓":
-        matched.sort(key=lambda x: (x.get("burst_power", 0), x["vol_vs_20"]), reverse=True)
-    else:
-        matched.sort(key=lambda x: (x["consec_vol_days"], x["vol_vs_20"]), reverse=True)
+    matched = rank_and_sort_rows(matched, tab_kind="volume", sort_by=sort_by)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Stocks Found", len(matched), f"of {len(all_rows)} scanned")
@@ -385,7 +498,7 @@ def render_nr_low_sqz() -> None:
     with c4:
         top_n = st.selectbox("Show Rows:", [100, 250, 500, 1000], index=1, key="nrl_topn")
     with c5:
-        sort_by = st.selectbox("Sort By:", ["NR7 + Low Sqz First", "ADR% ↑ (Tightest)", "Burst ↓", "Vol / 20d Avg ↓", "Day Chg % ↓"], key="nrl_sort")
+        sort_by = st.selectbox("Rank / Sort By:", ["🏆 Rank Score ↓", "NR7 + Low Sqz First", "ADR% ↑ (Tightest)", "Burst ↓", "Vol / 20d Avg ↓", "Day Chg % ↓"], key="nrl_sort")
     with c6:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         refresh = st.button("🔄 Refresh", key="nrl_refresh_btn", use_container_width=True)
@@ -404,23 +517,7 @@ def render_nr_low_sqz() -> None:
     else:
         matched = [r for r in base if r.get("is_nr7") or r.get("sqz_state") == "🟡 Low Sqz"]
 
-    if sort_by == "ADR% ↑ (Tightest)":
-        matched.sort(key=lambda x: (x.get("adr_pct", 999.0), -int(bool(x.get("is_nr7")))))
-    elif sort_by == "Burst ↓":
-        matched.sort(key=lambda x: (x.get("burst_power", 0), x["vol_vs_20"]), reverse=True)
-    elif sort_by == "Vol / 20d Avg ↓":
-        matched.sort(key=lambda x: x["vol_vs_20"], reverse=True)
-    elif sort_by == "Day Chg % ↓":
-        matched.sort(key=lambda x: x["day_change_pct"], reverse=True)
-    else:
-        matched.sort(
-            key=lambda x: (
-                int(bool(x.get("is_nr7"))) + int(x.get("sqz_state") == "🟡 Low Sqz"),
-                x.get("burst_power", 0),
-                x["vol_vs_20"],
-            ),
-            reverse=True,
-        )
+    matched = rank_and_sort_rows(matched, tab_kind="nr_low", sort_by=sort_by)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Total Matched", len(matched), f"of {len(all_rows)} scanned")
@@ -466,7 +563,7 @@ def render_high_mid_sqz() -> None:
     with c4:
         top_n = st.selectbox("Show Rows:", [100, 250, 500, 1000], index=1, key="hms_topn")
     with c5:
-        sort_by = st.selectbox("Sort By:", ["High Sqz First", "Burst ↓", "ADR% ↑ (Tightest)", "Vol / 20d Avg ↓", "Day Chg % ↓"], key="hms_sort")
+        sort_by = st.selectbox("Rank / Sort By:", ["🏆 Rank Score ↓", "High Sqz First", "Burst ↓", "ADR% ↑ (Tightest)", "Vol / 20d Avg ↓", "Day Chg % ↓"], key="hms_sort")
     with c6:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         refresh = st.button("🔄 Refresh", key="hms_refresh_btn", use_container_width=True)
@@ -485,23 +582,7 @@ def render_high_mid_sqz() -> None:
     else:
         matched = [r for r in base if r.get("sqz_state") in ("🔴 High Sqz", "🟠 Mid Sqz")]
 
-    if sort_by == "Burst ↓":
-        matched.sort(key=lambda x: (x.get("burst_power", 0), x["vol_vs_20"]), reverse=True)
-    elif sort_by == "ADR% ↑ (Tightest)":
-        matched.sort(key=lambda x: x.get("adr_pct", 999.0))
-    elif sort_by == "Vol / 20d Avg ↓":
-        matched.sort(key=lambda x: x["vol_vs_20"], reverse=True)
-    elif sort_by == "Day Chg % ↓":
-        matched.sort(key=lambda x: x["day_change_pct"], reverse=True)
-    else:
-        matched.sort(
-            key=lambda x: (
-                2 if x.get("sqz_state") == "🔴 High Sqz" else 1,
-                int(bool(x.get("is_nr7"))),
-                x.get("burst_power", 0),
-            ),
-            reverse=True,
-        )
+    matched = rank_and_sort_rows(matched, tab_kind="high_mid", sort_by=sort_by)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Total High/Mid Sqz", len(matched), f"of {len(all_rows)} scanned")
@@ -548,7 +629,7 @@ def render_fired_sqz() -> None:
     with c4:
         top_n = st.selectbox("Show Rows:", [100, 250, 500, 1000], index=1, key="fsq_topn")
     with c5:
-        sort_by = st.selectbox("Sort By:", ["Vol / 20d Avg ↓", "Day Chg % ↓", "Burst ↓", "Consec Vol Days ↓"], key="fsq_sort")
+        sort_by = st.selectbox("Rank / Sort By:", ["🏆 Rank Score ↓", "Vol / 20d Avg ↓", "Day Chg % ↓", "Burst ↓", "Consec Vol Days ↓"], key="fsq_sort")
     with c6:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         refresh = st.button("🔄 Refresh", key="fsq_refresh_btn", use_container_width=True)
@@ -566,14 +647,7 @@ def render_fired_sqz() -> None:
     elif dir_sel == "NR7 + Fired":
         matched = [r for r in matched if r.get("is_nr7")]
 
-    if sort_by == "Day Chg % ↓":
-        matched.sort(key=lambda x: (x["day_change_pct"], x["vol_vs_20"]), reverse=True)
-    elif sort_by == "Burst ↓":
-        matched.sort(key=lambda x: (x.get("burst_power", 0), x["vol_vs_20"]), reverse=True)
-    elif sort_by == "Consec Vol Days ↓":
-        matched.sort(key=lambda x: (x["consec_vol_days"], x["vol_vs_20"]), reverse=True)
-    else:
-        matched.sort(key=lambda x: (x["vol_vs_20"], x["day_change_pct"]), reverse=True)
+    matched = rank_and_sort_rows(matched, tab_kind="fired", sort_by=sort_by)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("🟢 Fired Stocks", len(matched), f"of {len(all_rows)} scanned")
