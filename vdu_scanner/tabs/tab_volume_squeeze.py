@@ -14,7 +14,7 @@ import pandas as pd
 import streamlit as st
 
 from data_fetcher import get_top1500_nse_symbols, fetch_sector_map
-from local_cache_manager import bulk_get_cached_ohlcv
+from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
 from nitin_indicators import compute_all_nitin_metrics, format_nitin_cells_html
 from utils import get_day_change_badge_html
 
@@ -90,17 +90,24 @@ def compute_volume_ramp_metrics(df: pd.DataFrame) -> dict | None:
     }
 
 
-def scan_all_stocks_volume_and_squeeze(symbols: list[str] | None = None) -> list[dict]:
+def scan_all_stocks_volume_and_squeeze(
+    symbols: list[str] | None = None,
+    sync_live: bool = True,
+    force_sync: bool = False,
+) -> list[dict]:
     """
     Scan the full NSE Top-1000/1500 universe once and compute both Volume Ramp
     and Nitin Squeeze/NR7/Burst/Pocket-Pivot metrics for every eligible stock.
     """
+    is_full_universe = symbols is None
     target_syms = symbols or [
         s.strip().upper().replace(".NS", "")
         for s in get_top1500_nse_symbols()
         if str(s).strip()
     ]
     bulk_data = bulk_get_cached_ohlcv(target_syms, "1d")
+    if is_full_universe and sync_live:
+        bulk_data = sync_recent_ohlcv(target_syms, bulk_data, period="10d", force=force_sync)
     try:
         sector_map = fetch_sector_map()
     except Exception:
@@ -251,8 +258,8 @@ _SHARED_CACHE_KEY = "_all_universe_vol_sqz_rows"
 def _get_universe_rows(refresh_clicked: bool = False) -> list[dict]:
     """Return cached full-universe scan rows, computing once per session or on refresh."""
     if refresh_clicked or _SHARED_CACHE_KEY not in st.session_state:
-        with st.spinner("Scanning all NSE Top-1000/1500 stocks for Volume Ramp & Squeeze/NR7..."):
-            st.session_state[_SHARED_CACHE_KEY] = scan_all_stocks_volume_and_squeeze()
+        with st.spinner("Syncing latest prices & scanning all NSE Top-1000/1500 stocks..."):
+            st.session_state[_SHARED_CACHE_KEY] = scan_all_stocks_volume_and_squeeze(force_sync=refresh_clicked)
     return st.session_state.get(_SHARED_CACHE_KEY, [])
 
 

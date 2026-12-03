@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from data_fetcher import get_top1500_nse_symbols, get_stock_sector
-from local_cache_manager import bulk_get_cached_ohlcv
+from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
 from breadth_ledger import get_stock_cluster_tag
 from trading_rules import evaluate_manas_trend_rules
 from utils import get_day_change_badge_html
@@ -31,6 +31,7 @@ def compute_atlas_momentum_rows(min_1m: float = 0.0, min_3m: float = 0.0) -> lis
     """Compute 1M%, 3M%, 6M%, 1M high drawdown, RS vs NIFTY, and day change % for NSE Top-1000."""
     symbols = [s.strip().upper().replace(".NS", "") for s in get_top1500_nse_symbols() if s.strip()]
     bulk_data = bulk_get_cached_ohlcv(symbols, "1d")
+    bulk_data = sync_recent_ohlcv(symbols, bulk_data, period="10d")
     bench_3m = _get_nifty_3m_return()
 
     rows = []

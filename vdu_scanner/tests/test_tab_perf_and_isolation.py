@@ -68,3 +68,31 @@ def test_bulk_ohlcv_memory_cache_deduplicates_and_invalidates():
         res3 = lcm.bulk_get_cached_ohlcv(syms, "1d")
         assert "SYM0" in res3
         assert mock_get_conn.call_count == 2
+
+
+def test_merge_recent_bars_repairs_missing_day_and_overwrites_intraday_close():
+    """Missing trading days (e.g. Dec 2) and stale intraday closes must be fixed cleanly."""
+    import local_cache_manager as lcm
+
+    stale_cached = pd.DataFrame({
+        "Date": pd.to_datetime(["2026-12-01", "2026-12-03"]),
+        "Open": [336.7, 411.0],
+        "High": [344.8, 419.0],
+        "Low": [333.0, 397.0],
+        "Close": [335.5, 398.2],
+        "Volume": [31691, 236861],
+    })
+    fresh_yf = pd.DataFrame({
+        "Date": pd.to_datetime(["2026-12-01", "2026-12-02", "2026-12-03"]),
+        "Open": [336.7, 342.0, 411.0],
+        "High": [347.45, 410.6, 419.0],
+        "Low": [333.0, 340.0, 376.15],
+        "Close": [342.2, 403.35, 382.25],
+        "Volume": [78341, 1278492, 406746],
+    })
+    merged = lcm._merge_recent_bars(stale_cached, fresh_yf)
+    assert len(merged) == 3
+    assert merged["Date"].dt.strftime("%Y-%m-%d").tolist() == ["2026-12-01", "2026-12-02", "2026-12-03"]
+    prev_c, last_c = float(merged["Close"].iloc[-2]), float(merged["Close"].iloc[-1])
+    assert round((last_c - prev_c) / prev_c * 100.0, 2) == -5.23
+

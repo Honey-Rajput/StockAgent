@@ -13,6 +13,9 @@ CACHE_TTL_SECONDS = 8 * 3600
 _BULK_MEM_LOCK = threading.Lock()
 _BULK_MEM_CACHE: dict[tuple, tuple[float, dict]] = {}
 _BULK_MEM_TTL = 600.0
+_RECENT_SYNC_LOCK = threading.Lock()
+_LAST_RECENT_SYNC_TS: float = 0.0
+_RECENT_SYNC_TTL = 600.0
 
 
 def invalidate_bulk_mem_cache() -> None:
@@ -165,8 +168,8 @@ def save_to_cache(symbol: str, df: pd.DataFrame, timeframe: str = "1d"):
         cur.execute("SELECT MAX(date) as max_date, COUNT(*) as cnt FROM historical_ohlcv WHERE symbol=? AND timeframe=?", (clean_sym, timeframe))
         max_date_row = cur.fetchone()
         if max_date_row and max_date_row['max_date'] and (max_date_row['cnt'] or 0) >= 50:
-            max_date = pd.to_datetime(max_date_row['max_date'])
-            # Filter df to only keep dates >= max_date
+            max_date = pd.to_datetime(max_date_row['max_date']) - pd.Timedelta(days=14)
+            # Keep a 14-day overlap window so skipped trading days before max_date are repaired
             df = df[df['Date'] >= max_date]
             
         if df.empty:
@@ -256,4 +259,136 @@ def save_to_cache_bulk(data_dict: dict, timeframe: str = "1d"):
     finally:
         if conn:
             conn.close()
+
+
+def _merge_recent_bars(old_df: pd.DataFrame | None, fresh_df: pd.DataFrame) -> pd.DataFrame:
+    """Merge recent fresh OHLCV rows onto existing DataFrame, overwriting stale/intraday dates."""
+    if old_df is None or old_df.empty:
+        return fresh_df.sort_values("Date").reset_index(drop=True)
+    left = old_df.copy()
+    right = fresh_df.copy()
+    left["Date"] = pd.to_datetime(left["Date"], errors="coerce").dt.tz_localize(None).dt.normalize()
+    right["Date"] = pd.to_datetime(right["Date"], errors="coerce").dt.tz_localize(None).dt.normalize()
+    merged = pd.concat([left, right], ignore_index=True)
+    merged = merged.dropna(subset=["Date", "Close"]).drop_duplicates(subset=["Date"], keep="last")
+    return merged.sort_values("Date").reset_index(drop=True)
+
+
+def is_bulk_cache_stale(bulk_data: dict, probe_symbol: str = "RELIANCE") -> bool:
+    """
+    Quickly check (<0.5s) whether the DB cache is missing a recent trading day
+    (e.g. yesterday skipped) or holds a stale intraday close for today.
+    Returns False cleanly if Yahoo Finance is unreachable.
+    """
+    if not bulk_data or probe_symbol not in bulk_data:
+        return True
+    try:
+        import yfinance as yf
+        from data_fetcher import _flatten_yf_dataframe
+
+        live_raw = yf.download(f"{probe_symbol}.NS", period="5d", interval="1d", progress=False, timeout=8)
+        live_df = _flatten_yf_dataframe(live_raw)
+        if live_df is None or len(live_df) < 2:
+            return False
+
+        cached_df = bulk_data[probe_symbol].copy()
+        cached_df["Date"] = pd.to_datetime(cached_df["Date"], errors="coerce").dt.tz_localize(None).dt.normalize()
+        cached_df = cached_df.dropna(subset=["Date", "Close"]).sort_values("Date")
+        if len(cached_df) < 2:
+            return True
+
+        live_dates = live_df["Date"].dt.strftime("%Y-%m-%d").tolist()[-2:]
+        cached_dates = cached_df["Date"].dt.strftime("%Y-%m-%d").tolist()[-2:]
+        if cached_dates != live_dates:
+            return True
+
+        live_last_close = float(live_df["Close"].iloc[-1])
+        cached_last_close = float(cached_df["Close"].iloc[-1])
+        if live_last_close > 0 and abs(cached_last_close - live_last_close) / live_last_close > 0.0015:
+            return True
+
+        live_prev_close = float(live_df["Close"].iloc[-2])
+        cached_prev_close = float(cached_df["Close"].iloc[-2])
+        if live_prev_close > 0 and abs(cached_prev_close - live_prev_close) / live_prev_close > 0.0015:
+            return True
+
+        return False
+    except Exception:
+        return False
+
+
+def sync_recent_ohlcv(
+    symbols: list[str],
+    bulk_data: dict | None = None,
+    period: str = "10d",
+    force: bool = False,
+    persist_db: bool = True,
+) -> dict:
+    """
+    Ensure `bulk_data` has accurate, gap-free recent daily candles (including yesterday & today).
+    Checks a single probe stock first; only runs batched 10d yfinance downloads when stale or forced.
+    Persists repaired bars to Neon DB in a background thread so UI stays responsive.
+    """
+    global _LAST_RECENT_SYNC_TS
+    if bulk_data is None:
+        bulk_data = {}
+    if not symbols:
+        return bulk_data
+
+    now = time.time()
+    if not force:
+        with _RECENT_SYNC_LOCK:
+            if (now - _LAST_RECENT_SYNC_TS) < _RECENT_SYNC_TTL:
+                return bulk_data
+        if not is_bulk_cache_stale(bulk_data):
+            with _RECENT_SYNC_LOCK:
+                _LAST_RECENT_SYNC_TS = time.time()
+            return bulk_data
+
+    clean_syms = [s.strip().upper().replace(".NS", "") for s in symbols if str(s).strip()]
+    updated_bulk = dict(bulk_data)
+    fresh_to_save: dict[str, pd.DataFrame] = {}
+
+    try:
+        import yfinance as yf
+        from data_fetcher import _flatten_yf_dataframe
+
+        chunk_size = 250
+        for i in range(0, len(clean_syms), chunk_size):
+            chunk = clean_syms[i:i + chunk_size]
+            tickers = [f"{s}.NS" for s in chunk]
+            try:
+                raw = yf.download(tickers, period=period, interval="1d", progress=False, threads=True, timeout=20)
+                if raw is None or raw.empty:
+                    continue
+                for s in chunk:
+                    s_df = _flatten_yf_dataframe(raw, symbol_ns=f"{s}.NS")
+                    if s_df is not None and not s_df.empty:
+                        fresh_to_save[s] = s_df
+                        updated_bulk[s] = _merge_recent_bars(updated_bulk.get(s), s_df)
+            except Exception as chunk_err:
+                print(f"sync_recent_ohlcv chunk error: {chunk_err}")
+    except Exception as exc:
+        print(f"sync_recent_ohlcv error: {exc}")
+
+    if fresh_to_save:
+        with _RECENT_SYNC_LOCK:
+            _LAST_RECENT_SYNC_TS = time.time()
+        # Refresh in-memory bulk cache entries so all tabs immediately see repaired bars
+        with _BULK_MEM_LOCK:
+            for k in list(_BULK_MEM_CACHE.keys()):
+                _ts, cached_map = _BULK_MEM_CACHE[k]
+                for s, merged_df in updated_bulk.items():
+                    if s in fresh_to_save:
+                        cached_map[s] = merged_df
+        if persist_db:
+            threading.Thread(
+                target=save_to_cache_bulk,
+                args=(fresh_to_save, "1d"),
+                daemon=True,
+                name="Sync_Recent_OHLCV_DB",
+            ).start()
+
+    return updated_bulk
+
 
