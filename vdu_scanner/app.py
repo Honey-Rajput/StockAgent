@@ -2524,11 +2524,11 @@ st.markdown("---")
 # Get scan cache (used by multiple tabs)
 scan_data = st.session_state.scan_results
 
-(tab_results, tab_detail, tab_screener, tab_watchlist, tab_breadth, tab_atlas, tab_swing_finalists, tab_multibagger, tab_ai, tab_sma, tab_sma65,
+(tab_results, tab_detail, tab_screener, tab_mc_news, tab_watchlist, tab_breadth, tab_atlas, tab_swing_finalists, tab_multibagger, tab_ai, tab_sma, tab_sma65,
  tab_macross, tab_wave, tab_minervini, tab_monthly, tab_weekly, tab_history,
  tab_vcs, tab_vcp, tab_stage2, tab_vpa, tab_pva_matrix, tab_alerts, tab_volprofile, tab_ema_support, tab_stage_analysis, tab_vpa_squeeze, tab_flat_base, tab_near_30sma, tab_hh_hl,
  tab_vol_ramp, tab_nr_low_sqz, tab_high_mid_sqz, tab_fired_sqz) = st.tabs([
-    "📊 Results", "📈 Detail", "🔍 Screener Check", "📋 Watchlist", "🌐 Breadth Ledger", "📊 1M & 3M Atlas", "🚀 Manas Arora VCP", "💎 2x Multibagger Base", "🤖 AI Pattern",
+    "📊 Results", "📈 Detail", "🔍 Screener Check", "📰 MC News", "📋 Watchlist", "🌐 Breadth Ledger", "📊 1M & 3M Atlas", "🚀 Manas Arora VCP", "💎 2x Multibagger Base", "🤖 AI Pattern",
     "📈 20&50 SMA", "🛡️ 65 SMA", "🔄 MA Cross",
     "🌊 Wave", "🏆 Minervini", "📅 Monthly", "📈 Weekly",
     "📅 History", "📉 Dan Zanger Scanner", "🎯 VCP+Minervini", "🚀 Stage2 Brk",
@@ -2560,6 +2560,8 @@ _render_tab_safe(tab_results, "tabs.tab_results", "Results")
 _render_tab_safe(tab_detail, "tabs.tab_detail", "Detail")
 
 _render_tab_safe(tab_screener, "tabs.tab_screener_check", "Screener Check")
+
+_render_tab_safe(tab_mc_news, "tabs.tab_moneycontrol_news", "MC News")
 
 # ==============================================================================
 # TAB 3: WATCHLIST
