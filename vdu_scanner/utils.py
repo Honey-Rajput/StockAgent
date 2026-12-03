@@ -82,12 +82,11 @@ def inject_premium_css():
             border-radius: 6px !important;
             font-size: 0.82rem !important;
         }
-        /* Hide the left/right scroll arrow buttons */
+        /* Hide only the left/right tab-bar scroll arrow buttons (never buttons/icons inside tab panels) */
         [data-testid="stTabs"] [data-baseweb="tab-list"] ~ button,
         [data-testid="stTabs"] button[aria-label*="croll"],
-        [data-testid="stTabs"] button[data-baseweb="button"],
         [data-testid="stTabs"] > div > div > button,
-        [data-testid="stTabs"] svg[data-testid="stIconMaterial"],
+        [data-testid="stTabs"] [data-baseweb="tab-list"] ~ button svg[data-testid="stIconMaterial"],
         [data-testid="stTabs"] > div > div > div > button:not([role="tab"]) {
             display: none !important;
         }

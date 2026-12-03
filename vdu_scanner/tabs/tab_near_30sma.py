@@ -69,8 +69,9 @@ def render():
     if "near_30sma_monthly_results" not in st.session_state:
         st.session_state.near_30sma_monthly_results = []
 
-    # Auto load from DB if missing in session
-    if 'near_30sma_results' not in st.session_state or not st.session_state.near_30sma_results:
+    # Auto load from DB once per session if missing in session
+    if not st.session_state.get('near_30sma_results') and not st.session_state.get('_near_30sma_db_checked'):
+        st.session_state['_near_30sma_db_checked'] = True
         try:
             import database
             all_latest = database.get_all_latest_scan_dates()

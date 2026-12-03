@@ -36,7 +36,8 @@ def render():
     if "vpa_squeeze_monthly_results" not in st.session_state:
         st.session_state.vpa_squeeze_monthly_results = []
 
-    if not st.session_state.get('vpa_squeeze_results'):
+    if not st.session_state.get('vpa_squeeze_results') and not st.session_state.get('_vpa_squeeze_db_checked'):
+        st.session_state['_vpa_squeeze_db_checked'] = True
         try:
             vpa_sq_d = database.get_all_latest_scan_dates().get("scanned_vpa_squeeze") or database.get_best_scan_date()
             if vpa_sq_d:

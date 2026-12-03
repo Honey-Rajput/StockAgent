@@ -13,6 +13,7 @@ from trading_rules import evaluate_manas_trend_rules
 from utils import get_day_change_badge_html
 
 
+@st.cache_data(ttl=900, show_spinner=False)
 def _get_nifty_3m_return() -> float:
     try:
         import yfinance as yf
@@ -72,7 +73,7 @@ def compute_atlas_momentum_rows(min_1m: float = 0.0, min_3m: float = 0.0) -> lis
 
         rows.append({
             "symbol": sym,
-            "sector": get_stock_sector(sym),
+            "sector": get_stock_sector(sym, allow_network=False),
             "cluster_tag": get_stock_cluster_tag(sym) or "",
             "cmp": round(cmp_val, 2),
             "day_change_pct": day_chg,

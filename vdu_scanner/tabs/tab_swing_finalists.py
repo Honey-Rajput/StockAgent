@@ -29,21 +29,14 @@ import watchlist
 JOURNAL_CSV_PATH = os.path.join(os.path.dirname(__file__), "..", "manas_trading_journal.csv")
 
 
-def get_market_suitability() -> dict:
-    """
-    Step 1: Evaluate the 4 Market Suitability conditions:
-      1. Nifty 50 closing above 50 DMA
-      2. Nifty 50 DMA > Nifty 50 DMA 20 sessions ago
-      3. Market breadth monthly thrust positive (stocks > 50 DMA >= 45% or Nifty > 0)
-      4. Fresh 52W Highs > Fresh 52W Lows
-    Returns dict with condition booleans, score (0-4), size_multiplier (1.0 / 0.5 / 0.0), and badge.
-    """
+@st.cache_data(ttl=600, show_spinner=False)
+def _fetch_nifty_suitability_metrics() -> tuple[bool, bool, float, float, float]:
+    """Cached Nifty 50 DMA / 3M return check for Market Suitability Gate."""
     nifty_above_50 = False
     dma50_rising = False
     nifty_cmp = 0.0
     nifty_50dma = 0.0
     nifty_3m_ret = 0.0
-
     try:
         import yfinance as yf
         nsei = yf.download("^NSEI", period="6mo", interval="1d", progress=False, timeout=10)
@@ -59,6 +52,19 @@ def get_market_suitability() -> dict:
                 nifty_3m_ret = ((nifty_cmp - float(c.iloc[-64])) / float(c.iloc[-64])) * 100.0
     except Exception:
         pass
+    return nifty_above_50, dma50_rising, nifty_cmp, nifty_50dma, nifty_3m_ret
+
+
+def get_market_suitability() -> dict:
+    """
+    Step 1: Evaluate the 4 Market Suitability conditions:
+      1. Nifty 50 closing above 50 DMA
+      2. Nifty 50 DMA > Nifty 50 DMA 20 sessions ago
+      3. Market breadth monthly thrust positive (stocks > 50 DMA >= 45% or Nifty > 0)
+      4. Fresh 52W Highs > Fresh 52W Lows
+    Returns dict with condition booleans, score (0-4), size_multiplier (1.0 / 0.5 / 0.0), and badge.
+    """
+    nifty_above_50, dma50_rising, nifty_cmp, nifty_50dma, nifty_3m_ret = _fetch_nifty_suitability_metrics()
 
     breadth = get_market_breadth_summary()
     highs_52w = int(breadth.get("highs_52w", 0))
@@ -259,7 +265,7 @@ def score_swing_candidate(
     return {
         "symbol": sym,
         "company_name": get_company_name(sym),
-        "sector": get_stock_sector(sym),
+        "sector": get_stock_sector(sym, allow_network=False),
         "cluster_tag": cluster_tag or "",
         "cmp": round(cmp_val, 2),
         "day_change_pct": round(day_chg_pct, 2),

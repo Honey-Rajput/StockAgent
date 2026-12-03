@@ -354,11 +354,38 @@ def save_today_quotes(date_str: str, close_map: dict, open_map: dict,
             conn.close()
 
 
-def init_db() -> bool:
+_db_initialized = False
+_init_db_lock = threading.Lock()
+_scan_dates_cache_lock = threading.Lock()
+_avail_dates_cache: tuple[float, list[str]] | None = None
+_latest_dates_cache: tuple[float, dict[str, str]] | None = None
+
+
+def invalidate_scan_date_caches() -> None:
+    """Clears short-lived in-memory date caches after saving new scan data."""
+    global _avail_dates_cache, _latest_dates_cache
+    with _scan_dates_cache_lock:
+        _avail_dates_cache = None
+        _latest_dates_cache = None
+
+
+def init_db(force: bool = False) -> bool:
     """
     Initializes the database schema by creating the ai_chart_patterns, 
     scanned_breakouts, scanned_squeezes, and scan_logs tables if not present.
+    Runs once per process unless force=True.
     """
+    global _db_initialized
+    if _db_initialized and not force:
+        return True
+    with _init_db_lock:
+        if _db_initialized and not force:
+            return True
+        return _run_init_db_schema()
+
+
+def _run_init_db_schema() -> bool:
+    global _db_initialized
     queries = [
 
         """
@@ -1059,14 +1086,57 @@ def init_db() -> bool:
         conn = get_connection()
         cur = conn.cursor()
         is_pg = is_postgres_active()
-        for q in queries:
-            if is_pg:
-                pg_q = q.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY").replace("PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+        if is_pg:
+            # Fast sentinel check: if the newest tables/columns already exist, skip 100+ DDL round-trips
+            try:
+                cur.execute("""
+                    SELECT COUNT(*) FROM information_schema.columns
+                    WHERE table_schema = 'public' AND (
+                        (table_name = 'scanned_hh_hl' AND column_name = 'uptrend_start_date') OR
+                        (table_name = 'scanned_hh_hl_weekly' AND column_name = 'uptrend_start_date') OR
+                        (table_name = 'scanned_near_30sma_monthly' AND column_name = 'cci') OR
+                        (table_name = 'scanned_zanger' AND column_name = 'breakout_status') OR
+                        (table_name = 'scanned_vcp_minervini' AND column_name = 'symbol') OR
+                        (table_name = 'scanned_flat_base' AND column_name = 'symbol') OR
+                        (table_name = 'ohlcv_daily' AND column_name = 'symbol')
+                    );
+                """)
+                row = cur.fetchone()
+                cnt = int(row[0] if isinstance(row, (list, tuple)) else list(row.values())[0]) if row else 0
+                if cnt >= 7:
+                    cur.close()
+                    _db_initialized = True
+                    print("Database schema verified (fast path).")
+                    return True
+            except Exception:
                 try:
-                    cur.executescript(pg_q)
+                    conn.rollback()
                 except Exception:
-                    pass  # column already exists or type mismatch — safe to ignore
-            else:
+                    pass
+                cur = conn.cursor()
+
+            # Run all CREATE TABLE IF NOT EXISTS statements in a single batched script
+            all_pg = "\n".join(
+                q.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+                 .replace("PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+                for q in queries
+            )
+            try:
+                cur.executescript(all_pg)
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                cur = conn.cursor()
+                for q in queries:
+                    pg_q = q.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY").replace("PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+                    try:
+                        cur.executescript(pg_q)
+                    except Exception:
+                        pass
+        else:
+            for q in queries:
                 cur.executescript(q)
             
         conn.commit() # Save tables before attempting migrations
@@ -1241,6 +1311,7 @@ def init_db() -> bool:
 
         conn.commit()
         cur.close()
+        _db_initialized = True
         print("Database initialized and migrated successfully.")
         return True
 
@@ -1452,6 +1523,12 @@ def get_available_scan_dates() -> list[str]:
     Queries each table individually and unions the results in Python — this makes
     the function resilient to missing tables (e.g. on a fresh Neon DB deployment).
     """
+    global _avail_dates_cache
+    now = time.time()
+    with _scan_dates_cache_lock:
+        if _avail_dates_cache and (now - _avail_dates_cache[0]) < 10.0:
+            return list(_avail_dates_cache[1])
+
     # List of all tables that store scan_date
     scan_tables = [
         "scan_logs",
@@ -1509,6 +1586,8 @@ def get_available_scan_dates() -> list[str]:
                     if s not in ('None', 'nan', ''):
                         quick_dates.append(s)
             if quick_dates:
+                with _scan_dates_cache_lock:
+                    _avail_dates_cache = (time.time(), list(quick_dates))
                 return quick_dates
         except Exception:
             try:
@@ -1556,7 +1635,11 @@ def get_available_scan_dates() -> list[str]:
         if conn:
             conn.close()
     # Sort descending
-    return sorted(all_dates, reverse=True)
+    sorted_dates = sorted(all_dates, reverse=True)
+    if sorted_dates:
+        with _scan_dates_cache_lock:
+            _avail_dates_cache = (time.time(), list(sorted_dates))
+    return sorted_dates
 
 
 def cleanup_old_data(days: int = 30):
@@ -1639,8 +1722,14 @@ def get_zanger_scan_dates() -> list[str]:
 def get_all_latest_scan_dates() -> dict[str, str]:
     """
     Returns a dictionary mapping each scan table to its most recent scan_date.
-    Executes in a single database connection to prevent timeouts.
+    Uses a single UNION ALL query (1 round-trip) with a per-table fallback and a 10s cache.
     """
+    global _latest_dates_cache
+    now = time.time()
+    with _scan_dates_cache_lock:
+        if _latest_dates_cache and (now - _latest_dates_cache[0]) < 10.0:
+            return dict(_latest_dates_cache[1])
+
     tables = [
         "scanned_breakouts", "scanned_gapups",
         "scanned_wt_cross", "scanned_vcs", "scanned_vpa", "scanned_volume_profile",
@@ -1657,6 +1746,30 @@ def get_all_latest_scan_dates() -> dict[str, str]:
     try:
         conn = get_connection()
         cur = conn.cursor()
+        # Fast path: single round-trip across all 24 tables
+        try:
+            parts = []
+            for t in tables:
+                validate_table(t)
+                parts.append(f"SELECT '{t}' AS tbl, MAX(scan_date) AS max_dt FROM {t}")
+            cur.execute(" UNION ALL ".join(parts) + ";")
+            for row in cur.fetchall():
+                tbl_name = row[0] if isinstance(row, (list, tuple)) else row["tbl"]
+                dt_val = row[1] if isinstance(row, (list, tuple)) else row["max_dt"]
+                if dt_val:
+                    latest_dates[tbl_name] = dt_val.strftime("%Y-%m-%d") if hasattr(dt_val, 'strftime') else str(dt_val)
+            cur.close()
+            with _scan_dates_cache_lock:
+                _latest_dates_cache = (time.time(), dict(latest_dates))
+            return latest_dates
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            cur = conn.cursor()
+
+        # Fallback: query per table if any table doesn't exist yet
         for table in tables:
             validate_table(table)
             try:
@@ -1673,6 +1786,9 @@ def get_all_latest_scan_dates() -> dict[str, str]:
     finally:
         if conn:
             conn.close()
+    if latest_dates:
+        with _scan_dates_cache_lock:
+            _latest_dates_cache = (time.time(), dict(latest_dates))
     return latest_dates
 
 

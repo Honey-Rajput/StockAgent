@@ -222,9 +222,8 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Ensure database tables exist (fixes scan_logs SQLite missing table error on cloud)
+# Database initialization runs once per process (guarded in database.init_db)
 import database
-database.init_db()
 
 # =============================================================================
 # Custom CSS for UI Elegance & Readability
@@ -1181,31 +1180,35 @@ if not st.session_state.get('db_cache_checked', False):
         all_latest_dates = database.get_all_latest_scan_dates()
         best_scan_date = database.get_best_scan_date()
 
-        def _load_latest(table, getter_fn, state_key, post_fn=None):
+        def _load_latest(table, getter_fn, state_key, post_fn=None, shared_table=False):
             """Helper: find own latest date for a table, then load and set session state.
             Returns the date string the data was loaded from (or None)."""
             try:
-                # 1. First check the table's own MAX(scan_date) to ensure records exist
+                # 1. Check the table's own MAX(scan_date) first
                 d = all_latest_dates.get(table)
-                data = getter_fn(d) if d else None
-                
-                # 2. If own table's date returned no data, check best_scan_date then search available scan dates
-                if not data and best_scan_date and best_scan_date != d:
-                    data = getter_fn(best_scan_date)
-                    if data:
-                        d = best_scan_date
+                if not d and not shared_table:
+                    st.session_state[state_key] = []
+                    return None
 
-                # 3. If still no data, search all available scan dates for the latest cached records with data
-                if not data:
-                    avail_dates = database.get_available_scan_dates()
-                    for fallback_d in avail_dates:
-                        if fallback_d not in (d, best_scan_date):
-                            fb_data = getter_fn(fallback_d)
-                            if fb_data:
-                                data = fb_data
-                                d = fallback_d
-                                break
-                
+                data = getter_fn(d) if d else None
+
+                # 2. Only shared tables (e.g. scanned_trend_setups) may have MAX(scan_date)
+                # populated by a different strategy; check best_scan_date / recent 5 dates.
+                if not data and shared_table:
+                    if best_scan_date and best_scan_date != d:
+                        data = getter_fn(best_scan_date)
+                        if data:
+                            d = best_scan_date
+                    if not data:
+                        avail_dates = database.get_available_scan_dates()
+                        for fallback_d in avail_dates[:5]:
+                            if fallback_d not in (d, best_scan_date):
+                                fb_data = getter_fn(fallback_d)
+                                if fb_data:
+                                    data = fb_data
+                                    d = fallback_d
+                                    break
+
                 if data:
                     st.session_state[state_key] = post_fn(data) if post_fn else data
                     return d  # Return the date loaded
@@ -1222,10 +1225,10 @@ if not st.session_state.get('db_cache_checked', False):
         # Store the breakouts date so Results tab can show "data from" and correctly look up total_scanned
         st.session_state['scan_results_date'] = breakouts_date
         _load_latest("scanned_gapups", database.get_cached_gapups, "gapup_results")
-        _load_latest("scanned_trend_setups", lambda d: database.get_cached_trend_setups(d, 'above_ma'), "above_ma_results")
-        _load_latest("scanned_trend_setups", lambda d: database.get_cached_trend_setups(d, 'support_ma'), "support_ma_results")
-        _load_latest("scanned_trend_setups", lambda d: database.get_cached_trend_setups(d, 'crossover_ma'), "crossover_ma_results")
-        _load_latest("scanned_trend_setups", lambda d: database.get_cached_trend_setups(d, 'minervini'), "minervini_results", ensure_minervini_fields)
+        _load_latest("scanned_trend_setups", lambda d: database.get_cached_trend_setups(d, 'above_ma'), "above_ma_results", shared_table=True)
+        _load_latest("scanned_trend_setups", lambda d: database.get_cached_trend_setups(d, 'support_ma'), "support_ma_results", shared_table=True)
+        _load_latest("scanned_trend_setups", lambda d: database.get_cached_trend_setups(d, 'crossover_ma'), "crossover_ma_results", shared_table=True)
+        _load_latest("scanned_trend_setups", lambda d: database.get_cached_trend_setups(d, 'minervini'), "minervini_results", ensure_minervini_fields, shared_table=True)
         _load_latest("scanned_stage_analysis", database.get_cached_stage_analysis, "stage_analysis_results")
 
         _load_latest("scanned_wt_cross", database.get_cached_wt_cross, "wt_results")
@@ -1242,8 +1245,10 @@ if not st.session_state.get('db_cache_checked', False):
         _load_latest("scanned_near_30sma", database.get_cached_near_30sma, "near_30sma_results")  # FIX: was missing on reload
         _load_latest("scanned_stage2", database.get_cached_stage2, "stage2_results")
         _load_latest("scanned_support_rsi", database.get_cached_support_rsi, "support_rsi_results")
-        _load_latest("scanned_monthly_momentum", database.get_cached_monthly_momentum, "monthly_momentum_results")
-        _load_latest("scanned_weekly_momentum", database.get_cached_weekly_momentum, "weekly_momentum_results")
+        if not st.session_state.get("monthly_momentum_results"):
+            _load_latest("scanned_monthly_momentum", database.get_cached_monthly_momentum, "monthly_momentum_results")
+        if not st.session_state.get("weekly_momentum_results"):
+            _load_latest("scanned_weekly_momentum", database.get_cached_weekly_momentum, "weekly_momentum_results")
 
         # ── Dan Zanger and VCP+Minervini: auto-load from their own DB tables ─────────
         _load_latest("scanned_zanger", lambda d: database.get_cached_zanger(d, 'Daily'), "zanger_results")
@@ -2529,97 +2534,81 @@ scan_data = st.session_state.scan_results
     "🚥 VPA", "🔬 PVA Matrix", "🔄 Alerts", "📊 Vol Profile", "🛡️ Support", "🎯 RSI Oversold", "📈 9/21 EMA Support", "🏆 Stage Analysis", "📉 VPA Squeeze", "📦 Flat Base Squeeze", "📉 Near 30 SMA", "📈 HH/HL Uptrend"
 ])
 
+def _render_tab_safe(tab_container, module_name: str, label: str) -> None:
+    """Render a tab module inside an error boundary so one tab failure never blanks later tabs."""
+    import importlib
+    import traceback
+    with tab_container:
+        try:
+            mod = importlib.import_module(module_name)
+            mod.render()
+        except Exception as exc:
+            st.error(f"⚠️ Failed to load **{label}**: {exc}")
+            st.code(traceback.format_exc())
+
+
 # ==============================================================================
 # TAB 1: SCANNER RESULTS
 # ==============================================================================
-with tab_results:
-    import tabs.tab_results
-    tabs.tab_results.render()
+_render_tab_safe(tab_results, "tabs.tab_results", "Results")
 
 # ==============================================================================
 # TAB 2: STOCK DETAIL
 # ==============================================================================
-with tab_detail:
-    import tabs.tab_detail
-    tabs.tab_detail.render()
+_render_tab_safe(tab_detail, "tabs.tab_detail", "Detail")
 
-with tab_screener:
-    import tabs.tab_screener_check
-    tabs.tab_screener_check.render()
+_render_tab_safe(tab_screener, "tabs.tab_screener_check", "Screener Check")
 
 # ==============================================================================
 # TAB 3: WATCHLIST
 # ==============================================================================
-with tab_watchlist:
-    tabs.tab_watchlist.render()
+_render_tab_safe(tab_watchlist, "tabs.tab_watchlist", "Watchlist")
 
 # ==============================================================================
 # TAB 4: MARKET BREADTH & SECTOR CLUSTERS (The Breadth Ledger)
 # ==============================================================================
-with tab_breadth:
-    import tabs.tab_breadth_ledger
-    tabs.tab_breadth_ledger.render()
+_render_tab_safe(tab_breadth, "tabs.tab_breadth_ledger", "Breadth Ledger")
 
-with tab_atlas:
-    import tabs.tab_atlas_momentum
-    tabs.tab_atlas_momentum.render()
+_render_tab_safe(tab_atlas, "tabs.tab_atlas_momentum", "1M & 3M Atlas")
 
-with tab_swing_finalists:
-    import tabs.tab_swing_finalists
-    tabs.tab_swing_finalists.render()
+_render_tab_safe(tab_swing_finalists, "tabs.tab_swing_finalists", "Manas Arora VCP")
 
-with tab_multibagger:
-    import tabs.tab_multibagger_base
-    tabs.tab_multibagger_base.render()
+_render_tab_safe(tab_multibagger, "tabs.tab_multibagger_base", "2x Multibagger Base")
 
-with tab_ai:
-    import tabs.tab_ai
-    tabs.tab_ai.render()
+_render_tab_safe(tab_ai, "tabs.tab_ai", "AI Pattern")
 
 
 # ==============================================================================
 # TAB 7: ABOVE 20 & 50 SMA
 # ==============================================================================
-with tab_sma:
-    import tabs.tab_sma
-    tabs.tab_sma.render()
+_render_tab_safe(tab_sma, "tabs.tab_sma", "20&50 SMA")
 
 # ==============================================================================
 # TAB 8: 65 SMA SUPPORT
 # ==============================================================================
-with tab_sma65:
-    import tabs.tab_sma65
-    tabs.tab_sma65.render()
+_render_tab_safe(tab_sma65, "tabs.tab_sma65", "65 SMA")
 
 # ==============================================================================
 # TAB 9: MA CROSSOVERS
 # ==============================================================================
-with tab_macross:
-    import tabs.tab_macross
-    tabs.tab_macross.render()
+_render_tab_safe(tab_macross, "tabs.tab_macross", "MA Cross")
 
 # ==============================================================================
 # TAB 10: WAVE TREND (LazyBear)
 # ==============================================================================
-with tab_wave:
-    import tabs.tab_wave
-    tabs.tab_wave.render()
+_render_tab_safe(tab_wave, "tabs.tab_wave", "Wave")
 
 
 # ==============================================================================
 # TAB 11: MARK MINERVINI STAGE-2 TREND TEMPLATE
 # ==============================================================================
-with tab_minervini:
-    import tabs.tab_minervini
-    tabs.tab_minervini.render()
+_render_tab_safe(tab_minervini, "tabs.tab_minervini", "Minervini")
 
 
 # ==============================================================================
 # TAB 12: SCAN HISTORY VIEWER
 # ==============================================================================
-with tab_history:
-    import tabs.tab_history
-    tabs.tab_history.render()
+_render_tab_safe(tab_history, "tabs.tab_history", "History")
 
 
 # ==============================================================================
@@ -3278,103 +3267,67 @@ with tab_weekly:
 # ==============================================================================
 # TAB: DAN ZANGER SCANNER
 # ==============================================================================
-with tab_vcs:
-    import tabs.tab_vcs
-    tabs.tab_vcs.render()
+_render_tab_safe(tab_vcs, "tabs.tab_vcs", "Dan Zanger Scanner")
 
 # ==============================================================================
 # TAB: VCP+Minervini
 # ==============================================================================
-with tab_vcp:
-    import tabs.tab_vcp
-    tabs.tab_vcp.render()
+_render_tab_safe(tab_vcp, "tabs.tab_vcp", "VCP+Minervini")
 
 # ==============================================================================
 # TAB: EARLY STAGE 2 BREAKOUT
 # ==============================================================================
-with tab_stage2:
-    import tabs.tab_stage2
-    tabs.tab_stage2.render()
-
-
+_render_tab_safe(tab_stage2, "tabs.tab_stage2", "Stage2 Brk")
 
 # ==============================================================================
 # TAB 17: VPA TREND
 # ==============================================================================
-with tab_vpa:
-    import tabs.tab_vpa
-    tabs.tab_vpa.render()
+_render_tab_safe(tab_vpa, "tabs.tab_vpa", "VPA")
 
 # ==============================================================================
 # TAB 18: 6-CONDITION PRICE + VOLUME MATRIX (WYCKOFF / PVA)
 # ==============================================================================
-with tab_pva_matrix:
-    import tabs.tab_pva_matrix
-    tabs.tab_pva_matrix.render()
+_render_tab_safe(tab_pva_matrix, "tabs.tab_pva_matrix", "PVA Matrix")
 
 # TAB: VPA SQUEEZE
-with tab_vpa_squeeze:
-    import tabs.tab_vpa_squeeze
-    tabs.tab_vpa_squeeze.render()
+_render_tab_safe(tab_vpa_squeeze, "tabs.tab_vpa_squeeze", "VPA Squeeze")
 
 # TAB: FLAT BASE SQUEEZE
-with tab_flat_base:
-    import tabs.tab_flat_base
-    tabs.tab_flat_base.render()
+_render_tab_safe(tab_flat_base, "tabs.tab_flat_base", "Flat Base Squeeze")
 
 # --- NEAR 30 SMA TAB ---
-with tab_near_30sma:
-    import tabs.tab_near_30sma
-    tabs.tab_near_30sma.render()
+_render_tab_safe(tab_near_30sma, "tabs.tab_near_30sma", "Near 30 SMA")
 
 # TAB: FREQUENT FLYERS (CONSISTENT ALERTS)
-with tab_alerts:
-    import tabs.tab_alerts
-    tabs.tab_alerts.render()
-
+_render_tab_safe(tab_alerts, "tabs.tab_alerts", "Alerts")
 
 # --- VOLUME PROFILE SCANNER TAB ---
-with tab_volprofile:
-    import tabs.tab_volprofile
-    tabs.tab_volprofile.render()
+_render_tab_safe(tab_volprofile, "tabs.tab_volprofile", "Vol Profile")
 
 # ==============================================================================
 # TAB 21: SUPPORT BOUNCE — Stocks at Historical Support + RSI Oversold
 # ==============================================================================
-with tab_support:
-    import tabs.tab_support
-    tabs.tab_support.render()
+_render_tab_safe(tab_support, "tabs.tab_support", "Support")
 
 # ==============================================================================
 # TAB 22: RSI OVERSOLD SCANNER
 # ==============================================================================
-with tab_rsi_wt:
-    import tabs.tab_rsi_wt
-    tabs.tab_rsi_wt.render()
-
-
+_render_tab_safe(tab_rsi_wt, "tabs.tab_rsi_wt", "RSI Oversold")
 
 # ==============================================================================
-# TAB: BB SQUEEZE
+# TAB: 9/21 EMA SUPPORT
 # ==============================================================================
-with tab_ema_support:
-    import tabs.tab_ema_support
-    tabs.tab_ema_support.render()
-
+_render_tab_safe(tab_ema_support, "tabs.tab_ema_support", "9/21 EMA Support")
 
 # ==============================================================================
 # TAB: STAGE ANALYSIS (MINERVINI TREND TEMPLATE)
 # ==============================================================================
-with tab_stage_analysis:
-    import tabs.tab_stage_analysis
-    tabs.tab_stage_analysis.render()
+_render_tab_safe(tab_stage_analysis, "tabs.tab_stage_analysis", "Stage Analysis")
 
 # ==============================================================================
 # TAB: HIGHER HIGH & HIGHER LOW (HH/HL) UPTREND SCANNER
 # ==============================================================================
-with tab_hh_hl:
-    import tabs.tab_hh_hl
-    tabs.tab_hh_hl.render()
+_render_tab_safe(tab_hh_hl, "tabs.tab_hh_hl", "HH/HL Uptrend")
 
 
 

@@ -130,8 +130,9 @@ def render():
     if "flat_base_results" not in st.session_state:
         st.session_state.flat_base_results = []
         
-    # Auto-load cached results on first visit
-    if not st.session_state.get('flat_base_results'):
+    # Auto-load cached results once per session
+    if not st.session_state.get('flat_base_results') and not st.session_state.get('_flat_base_db_checked'):
+        st.session_state['_flat_base_db_checked'] = True
         try:
             fb_date = database.get_all_latest_scan_dates().get("scanned_flat_base") or database.get_best_scan_date()
             if fb_date:

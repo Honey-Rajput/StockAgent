@@ -470,6 +470,9 @@ def fetch_sector_map() -> dict:
         except Exception as e:
             logger.warning("Failed to load sector_map.json: %s", e)
 
+    if len(sector_map) >= 100:
+        return sector_map
+
     for url in urls:
         try:
             res = requests.get(url, headers=headers, timeout=10)
@@ -489,8 +492,8 @@ def fetch_sector_map() -> dict:
 _sector_memory_cache = {}
 
 @st.cache_data(ttl=86400 * 7)
-def get_stock_sector(symbol: str) -> str:
-    """Returns the sector for a symbol. Tries static map first, then yfinance."""
+def get_stock_sector(symbol: str, allow_network: bool = False) -> str:
+    """Returns the sector for a symbol from the cached static map (fast), or optionally yfinance."""
     sym = symbol.strip().upper()
     base_sym = sym.replace('.NS', '')
     
@@ -505,6 +508,9 @@ def get_stock_sector(symbol: str) -> str:
         _sector_memory_cache[base_sym] = sector_map[sym]
         return sector_map[sym]
     
+    if not allow_network:
+        return 'Unknown'
+
     # Fallback to yfinance (cached so it only runs once per symbol)
     try:
         yf_sym = f"{base_sym}.NS"

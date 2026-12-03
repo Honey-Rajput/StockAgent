@@ -135,7 +135,7 @@ def detect_multibagger_base(
     return {
         "symbol": sym,
         "company_name": get_company_name(sym),
-        "sector": get_stock_sector(sym),
+        "sector": get_stock_sector(sym, allow_network=False),
         "cluster_tag": cluster_tag or "",
         "cmp": round(cmp_val, 2),
         "day_change_pct": round(day_chg_pct, 2),

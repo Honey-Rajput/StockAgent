@@ -244,8 +244,9 @@ In classical **Dow Theory** and modern **Price Action / Smart Money Concepts (SM
     if not st.session_state.hh_hl_weekly_results and bg_status.get("hh_hl_weekly_results"):
         st.session_state.hh_hl_weekly_results = bg_status["hh_hl_weekly_results"]
 
-    # Auto-load from DB cache if still missing
-    if not st.session_state.hh_hl_results:
+    # Auto-load from DB cache once per session if still missing
+    if not st.session_state.hh_hl_results and not st.session_state.get('_hh_hl_db_checked'):
+        st.session_state['_hh_hl_db_checked'] = True
         try:
             all_latest = database.get_all_latest_scan_dates()
             hh_date = all_latest.get('scanned_hh_hl') or database.get_best_scan_date()

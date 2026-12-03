@@ -34,12 +34,14 @@ def render():
     st.markdown("### 🚀 Early Stage 2 Base Breakout Scanner")
     st.markdown("Identifies stocks moving out of a long-term Stage 1 base on the monthly timeframe.")
     
-    # Pick up background scan results or load from DB
-    if not st.session_state.stage2_results:
+    # Pick up background scan results or load from DB once per session
+    if not st.session_state.stage2_results and not st.session_state.get('_stage2_db_checked'):
         # First try the in-memory background scan status
         if st.session_state.ALL_TAB_SCAN_STATUS.get("stage2_results"):
             st.session_state.stage2_results = st.session_state.ALL_TAB_SCAN_STATUS["stage2_results"]
+            st.session_state['_stage2_db_checked'] = True
         else:
+            st.session_state['_stage2_db_checked'] = True
             # Try loading from DB (latest table date first, then available dates fallback)
             try:
                 all_latest = database.get_all_latest_scan_dates()
@@ -49,7 +51,7 @@ def render():
                     if cached_stage2:
                         st.session_state.stage2_results = cached_stage2
                 if not st.session_state.get('stage2_results'):
-                    for check_date in database.get_available_scan_dates():
+                    for check_date in database.get_available_scan_dates()[:5]:
                         cached_stage2 = database.get_cached_stage2(check_date)
                         if cached_stage2:
                             st.session_state.stage2_results = cached_stage2

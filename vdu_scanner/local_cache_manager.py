@@ -1,3 +1,5 @@
+import time
+import threading
 import pandas as pd
 import database
 
@@ -5,6 +7,18 @@ import database
 # All cache is stored in the Neon PostgreSQL historical_ohlcv table
 
 CACHE_TTL_SECONDS = 8 * 3600
+
+# Short-lived in-memory cache so multiple tabs requesting the 1500-stock universe
+# in the same page load share one Neon round-trip instead of repeating it 4x.
+_BULK_MEM_LOCK = threading.Lock()
+_BULK_MEM_CACHE: dict[tuple, tuple[float, dict]] = {}
+_BULK_MEM_TTL = 120.0
+
+
+def invalidate_bulk_mem_cache() -> None:
+    """Clear the short-lived bulk OHLCV cache after writes."""
+    with _BULK_MEM_LOCK:
+        _BULK_MEM_CACHE.clear()
 
 def resample_ohlcv(df: pd.DataFrame, freq: str) -> pd.DataFrame:
     """Resamples a daily OHLCV DataFrame to a higher timeframe."""
@@ -77,6 +91,15 @@ def bulk_get_cached_ohlcv(symbols: list, timeframe: str = "1d", min_latest_date:
         
     timeframe = _normalize_tf(timeframe)
     clean_syms = [s.strip().upper().replace(".NS", "") for s in symbols]
+    cache_key = None
+    if min_latest_date is None and len(clean_syms) >= 50:
+        cache_key = (timeframe, tuple(clean_syms))
+        now = time.time()
+        with _BULK_MEM_LOCK:
+            entry = _BULK_MEM_CACHE.get(cache_key)
+            if entry and (now - entry[0]) < _BULK_MEM_TTL:
+                return entry[1]
+
     result_dict = {}
     conn = None
     min_date_val = pd.to_datetime(min_latest_date).date() if min_latest_date else None
@@ -112,6 +135,11 @@ def bulk_get_cached_ohlcv(symbols: list, timeframe: str = "1d", min_latest_date:
                         result_dict[sym] = df_sym
                     
         cur.close()
+        if cache_key is not None and result_dict:
+            with _BULK_MEM_LOCK:
+                if len(_BULK_MEM_CACHE) >= 4:
+                    _BULK_MEM_CACHE.clear()
+                _BULK_MEM_CACHE[cache_key] = (time.time(), result_dict)
         return result_dict
     except Exception as e:
         print(f"Error reading bulk DB cache: {e}")
@@ -173,6 +201,7 @@ def save_to_cache(symbol: str, df: pd.DataFrame, timeframe: str = "1d"):
         database.execute_values(cur, query, argslist, page_size=200)
         conn.commit()
         cur.close()
+        invalidate_bulk_mem_cache()
             
     except Exception as e:
         print(f"Error saving DB cache for {clean_sym}: {e}")
@@ -220,6 +249,7 @@ def save_to_cache_bulk(data_dict: dict, timeframe: str = "1d"):
         if all_args:
             database.execute_values(cur, query, all_args, page_size=500)
             conn.commit()
+            invalidate_bulk_mem_cache()
         cur.close()
     except Exception as e:
         print(f"Error in save_to_cache_bulk: {e}")

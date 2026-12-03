@@ -30,8 +30,9 @@ def render():
     st.markdown("### 🎯 Minervini Ultimate +VCP")
     st.markdown("Scans for stocks passing the Minervini Trend Template with Volatility Contraction Pattern (VCP) squeeze.")
 
-    # Auto-load cached results from DB on first page visit or when results are empty
-    if not st.session_state.get('vcp_minervini_results'):
+    # Auto-load cached results from DB once per session when results are empty
+    if not st.session_state.get('vcp_minervini_results') and not st.session_state.get('_vcp_db_checked'):
+        st.session_state['_vcp_db_checked'] = True
         try:
             import database
             vcp_d = database.get_all_latest_scan_dates().get("scanned_vcp_minervini") or database.get_best_scan_date()
@@ -40,7 +41,7 @@ def render():
                 if cached:
                     st.session_state.vcp_minervini_results = cached
             if not st.session_state.get('vcp_minervini_results'):
-                for check_date in database.get_available_scan_dates():
+                for check_date in database.get_available_scan_dates()[:5]:
                     cached = database.get_cached_vcp_minervini(check_date)
                     if cached:
                         st.session_state.vcp_minervini_results = cached
