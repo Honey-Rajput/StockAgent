@@ -60,6 +60,7 @@ _conn_lock = threading.Lock()
 
 _pg_pool = None
 _pg_pool_lock = threading.Lock()
+_pg_cooldown_until = 0.0
 
 class PostgresCursorWrapper:
     def __init__(self, cur):
@@ -170,8 +171,9 @@ def is_postgres_active() -> bool:
     return bool(db_url and (db_url.startswith("postgresql://") or db_url.startswith("postgres://")))
 
 def get_connection():
+    global _pg_cooldown_until
     db_url = get_database_url()
-    if db_url and (db_url.startswith("postgresql://") or db_url.startswith("postgres://")):
+    if db_url and (db_url.startswith("postgresql://") or db_url.startswith("postgres://")) and time.time() >= _pg_cooldown_until:
         try:
             pool = get_postgres_pool()
             if pool:
@@ -188,7 +190,8 @@ def get_connection():
                     conn.autocommit = True
                     return PostgresConnectionWrapper(conn, pool)
             except Exception as e2:
-                print(f"PostgreSQL connection error after retry: {e2}. Falling back to SQLite.")
+                _pg_cooldown_until = time.time() + 120.0
+                print(f"PostgreSQL connection error after retry: {e2}. Falling back to SQLite (120s cooldown).")
 
     global _conn
     if _conn is None:

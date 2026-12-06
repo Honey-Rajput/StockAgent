@@ -2807,83 +2807,125 @@ def scan_ema_support(symbol: str, df: pd.DataFrame, max_dist_9ema: float = 2.0, 
         print(f"Error in EMA Support scan for {symbol}: {e}")
         return None
 
+def _evaluate_stage_at_bar(close_s: pd.Series, high_s: pd.Series, low_s: pd.Series,
+                           ma50_s: pd.Series, ma150_s: pd.Series, ma200_s: pd.Series,
+                           idx: int, bench_ret: float) -> dict | None:
+    """Evaluate Minervini 8-criteria Trend Template and Weinstein Stage at bar index `idx`."""
+    pos_idx = idx if idx >= 0 else len(close_s) + idx
+    if pos_idx < 221 or pos_idx < 251:
+        return None
+    ma200 = float(ma200_s.iloc[pos_idx])
+    ma200old = float(ma200_s.iloc[pos_idx - 21])
+    if pd.isna(ma200) or pd.isna(ma200old):
+        return None
+
+    c = float(close_s.iloc[pos_idx])
+    ma50 = float(ma50_s.iloc[pos_idx])
+    ma150 = float(ma150_s.iloc[pos_idx])
+    c_old = float(close_s.iloc[pos_idx - 126]) if pos_idx >= 126 else 0.0
+    if c_old <= 0:
+        return None
+
+    lo52 = float(low_s.iloc[max(0, pos_idx - 251):pos_idx + 1].min())
+    hi52 = float(high_s.iloc[max(0, pos_idx - 251):pos_idx + 1].max())
+    s_ret = (c - c_old) / c_old
+
+    c1 = c > ma150 and c > ma200
+    c2 = ma150 > ma200
+    c3 = ma200 > ma200old
+    c4 = ma50 > ma150 and ma50 > ma200
+    c5 = c > ma50
+    c6 = c >= lo52 * 1.30
+    c7 = c >= hi52 * 0.75
+    c8 = s_ret > bench_ret
+
+    score = int(sum([c1, c2, c3, c4, c5, c6, c7, c8]))
+    ma200_rising = ma200 > ma200old
+    ma200_falling = ma200 < ma200old * 0.998
+
+    if score >= 7 and c1 and c2 and c3:
+        stage = 2
+    elif c < ma200 and ma200_falling:
+        stage = 4
+    elif c > ma200 and not ma200_rising:
+        stage = 3
+    else:
+        stage = 1
+
+    return {
+        "c": c, "ma50": ma50, "ma150": ma150, "ma200": ma200,
+        "ma200_rising": bool(ma200_rising),
+        "lo52": lo52, "hi52": hi52, "s_ret": s_ret,
+        "score": score, "stage": stage,
+        "criteria": {
+            "c1": bool(c1), "c2": bool(c2), "c3": bool(c3), "c4": bool(c4),
+            "c5": bool(c5), "c6": bool(c6), "c7": bool(c7), "c8": bool(c8),
+        },
+    }
+
+
 def scan_stage_analysis(symbol: str, df: pd.DataFrame, bench_ret: float) -> dict | None:
     """
     Minervini Trend Template - Stage Analyzer.
-    Pine Script Translation:
-    Stage 2 requires 8 conditions.
-    Returns: stage, score, template string (e.g. '7/8').
+    Evaluates Minervini's 8 Trend Template conditions, current Weinstein Stage (1-4),
+    and 5-bar prior stage to detect fresh Stage transitions.
     """
     if df is None or len(df) < 252:
         return None
-        
+
     try:
         from config import get_company_name
-        
-        # Calculate MAs
-        ma50_series = df['Close'].rolling(window=50).mean()
-        ma150_series = df['Close'].rolling(window=150).mean()
-        ma200_series = df['Close'].rolling(window=200).mean()
-        
-        if pd.isna(ma200_series.iloc[-1]):
+
+        close_s = df['Close'].astype(float)
+        high_s = df['High'].astype(float)
+        low_s = df['Low'].astype(float)
+
+        ma50_series = close_s.rolling(window=50).mean()
+        ma150_series = close_s.rolling(window=150).mean()
+        ma200_series = close_s.rolling(window=200).mean()
+
+        curr = _evaluate_stage_at_bar(
+            close_s, high_s, low_s, ma50_series, ma150_series, ma200_series, -1, bench_ret
+        )
+        if not curr:
             return None
-            
-        c = float(df['Close'].iloc[-1])
-        ma50 = float(ma50_series.iloc[-1])
-        ma150 = float(ma150_series.iloc[-1])
-        ma200 = float(ma200_series.iloc[-1])
-        
-        # ma200old = ta.sma(close, 200)[21] -> 21 trading days ago
-        if len(ma200_series) >= 200 + 21:
-            ma200old = float(ma200_series.iloc[-22])
-        else:
-            return None
-            
-        lo52 = float(df['Low'].iloc[-252:].min())
-        hi52 = float(df['High'].iloc[-252:].max())
-        
-        if len(df) >= 127:
-            cOld = float(df['Close'].iloc[-127])
-        else:
-            return None
-            
-        sRet = (c - cOld) / cOld if cOld > 0 else 0
-        
-        # 8 Trend Template criteria
-        c1 = c > ma150 and c > ma200
-        c2 = ma150 > ma200
-        c3 = ma200 > ma200old  # 200MA rising >= 1 month
-        c4 = ma50 > ma150 and ma50 > ma200
-        c5 = c > ma50
-        c6 = c >= lo52 * 1.30
-        c7 = c >= hi52 * 0.75
-        c8 = sRet > bench_ret
-        
-        score = sum([c1, c2, c3, c4, c5, c6, c7, c8])
-        
-        ma200Rising = ma200 > ma200old
-        ma200Falling = ma200 < ma200old * 0.998
-        
-        stage = 1
-        if score >= 7 and c1 and c2 and c3:
-            stage = 2
-        elif c < ma200 and ma200Falling:
-            stage = 4
-        elif c > ma200 and not ma200Rising:
-            stage = 3
-        else:
-            stage = 1
-            
+
+        prev_bar = _evaluate_stage_at_bar(
+            close_s, high_s, low_s, ma50_series, ma150_series, ma200_series, -6, bench_ret
+        )
+        prev_stage = prev_bar["stage"] if prev_bar else curr["stage"]
+
+        prev_c = float(close_s.iloc[-2]) if len(close_s) >= 2 else curr["c"]
+        day_chg = ((curr["c"] - prev_c) / prev_c * 100.0) if prev_c > 0 else 0.0
+
+        c_val = curr["c"]
+        hi52 = curr["hi52"]
+        lo52 = curr["lo52"]
+        from_52h = ((c_val - hi52) / hi52 * 100.0) if hi52 > 0 else 0.0
+        from_52l = ((c_val - lo52) / lo52 * 100.0) if lo52 > 0 else 0.0
+
         return {
             'symbol': symbol.strip().upper(),
             'company_name': get_company_name(symbol),
-            'cmp': round(c, 2),
-            'stage': stage,
-            'score': int(score),
-            'template_str': f"{int(score)}/8",
-            'sret': round(sRet, 4),
+            'cmp': round(c_val, 2),
+            'day_change_pct': round(day_chg, 2),
+            'stage': curr["stage"],
+            'prev_stage': prev_stage,
+            'score': curr["score"],
+            'template_str': f"{curr['score']}/8",
+            'sret': round(curr["s_ret"], 4),
+            'bench_ret': round(float(bench_ret), 4),
             'lo52': round(lo52, 2),
-            'hi52': round(hi52, 2)
+            'hi52': round(hi52, 2),
+            'from_52h_pct': round(from_52h, 2),
+            'from_52l_pct': round(from_52l, 2),
+            'ma50': round(curr["ma50"], 2),
+            'ma150': round(curr["ma150"], 2),
+            'ma200': round(curr["ma200"], 2),
+            'ma200_rising': curr["ma200_rising"],
+            'pct_above_50ma': round(((c_val - curr["ma50"]) / curr["ma50"] * 100.0), 2) if curr["ma50"] > 0 else 0.0,
+            'pct_above_200ma': round(((c_val - curr["ma200"]) / curr["ma200"] * 100.0), 2) if curr["ma200"] > 0 else 0.0,
+            'criteria': curr["criteria"],
         }
     except Exception as e:
         print(f"Error in stage analysis for {symbol}: {e}")

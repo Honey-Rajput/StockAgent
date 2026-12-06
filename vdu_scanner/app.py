@@ -1625,7 +1625,10 @@ if run_full or run_sma:
             prog_bar = st.progress(0)
             
             # Known-delisted / permanently broken symbols — skip entirely to avoid wasted retries
-            BLACKLISTED_SYMBOLS = {"GANGAFO-RE", "AMIRCHAND", "TATAMOTORS"}
+            BLACKLISTED_SYMBOLS = {
+                "GANGAFO-RE", "AMIRCHAND", "TATAMOTORS", "ZOMATO",
+                "GMRINFRA", "ASHIKA", "DRAGARWQ", "ELCIDIN",
+            }
             raw_symbols = [s for s in raw_symbols if s.strip().upper() not in BLACKLISTED_SYMBOLS]
 
             all_tickers_ns = []
@@ -1685,38 +1688,29 @@ if run_full or run_sma:
                 # ⬇️ Download from Yahoo Finance ONLY for the missing symbols
                 status_box.text(f"Phase 1/3: Downloading {len(missing_ns)} missing quotes from Yahoo...")
                 import time
-                chunk_size = 35  # 35 tickers per chunk
+                chunk_size = 120
                 ticker_chunks = [missing_ns[i:i + chunk_size] for i in range(0, len(missing_ns), chunk_size)]
-
-                # Thread-safe accumulators for parallel quote downloads
-                import threading as _p1_threading
-                _p1_lock = _p1_threading.Lock()
 
                 def _download_quote_chunk(idx_chunk_pair):
                     idx, chunk = idx_chunk_pair
                     _open = {}; _close = {}; _vol = {}; _high = {}; _low = {}
                     _quote_date = today_date_str
                     retries = 0
-                    max_retries = 5
-                    backoff = 3.0
+                    max_retries = 2
+                    backoff = 1.5
                     while retries <= max_retries:
                         try:
-                            # yfinance 1.x: auto_adjust=True by default, threads param removed
-                            quotes_df = yf.download(tickers=chunk, period="1d", progress=False, threads=False, timeout=15)
+                            quotes_df = yf.download(tickers=chunk, period="1d", progress=False, threads=True, timeout=15)
                             if not quotes_df.empty:
                                 try:
                                     _quote_date = pd.to_datetime(quotes_df.index[-1]).strftime('%Y-%m-%d')
                                 except Exception:
                                     _quote_date = today_date_str
-                                # yfinance 1.x multi-ticker: MultiIndex (price_type, ticker)
                                 if isinstance(quotes_df.columns, pd.MultiIndex):
-                                    # Level 0 = price type (Close/Open/etc), Level 1 = ticker symbol
                                     price_types = quotes_df.columns.get_level_values(0).unique().tolist()
-                                    # Build per-field Series indexed by ticker (with .NS suffix preserved)
                                     def _get_field_series(field):
                                         if field in price_types:
-                                            s = quotes_df[field].iloc[-1]
-                                            return s
+                                            return quotes_df[field].iloc[-1]
                                         return pd.Series(dtype=float)
                                     close_series = _get_field_series('Close')
                                     open_series = _get_field_series('Open')
@@ -1724,7 +1718,6 @@ if run_full or run_sma:
                                     high_series = _get_field_series('High')
                                     low_series = _get_field_series('Low')
                                 else:
-                                    # Single ticker fallback
                                     ticker_key = chunk[0]
                                     close_series = pd.Series({ticker_key: quotes_df['Close'].iloc[-1]})
                                     open_series = pd.Series({ticker_key: quotes_df['Open'].iloc[-1]}) if 'Open' in quotes_df else close_series
@@ -1732,7 +1725,6 @@ if run_full or run_sma:
                                     high_series = pd.Series({ticker_key: quotes_df['High'].iloc[-1]}) if 'High' in quotes_df else close_series
                                     low_series = pd.Series({ticker_key: quotes_df['Low'].iloc[-1]}) if 'Low' in quotes_df else close_series
 
-                                # Map prices back to plain symbols (strip .NS suffix)
                                 for k, v in close_series.items():
                                     clean_k = str(k).replace(".NS", "").upper()
                                     if not pd.isna(v) and float(v) > 0:
@@ -1745,8 +1737,7 @@ if run_full or run_sma:
                                             _high[clean_k] = float(high_series[k])
                                         if k in low_series.index and not pd.isna(low_series[k]):
                                             _low[clean_k] = float(low_series[k])
-                                # Successfully loaded chunk, add a tiny delay to respect rate limits
-                                time.sleep(0.5)
+                                time.sleep(0.15)
                                 return (_open, _close, _vol, _high, _low, _quote_date)
                             else:
                                 raise ValueError("Empty DataFrame returned")
@@ -1755,13 +1746,11 @@ if run_full or run_sma:
                             if retries > max_retries:
                                 print(f"Error downloading quote chunk {idx+1}/{len(ticker_chunks)} after {max_retries} retries: {chunk_ex}")
                                 break
-                            print(f"Rate limited or quote download failed for chunk {idx+1}/{len(ticker_chunks)}. Retrying in {backoff}s... (Error: {chunk_ex})")
                             time.sleep(backoff)
-                            backoff *= 2.0
+                            backoff *= 1.5
                     return ({}, {}, {}, {}, {}, today_date_str)
 
-                # Use a single worker to prevent aggressive yfinance rate-limiting
-                p1_workers = 1 if len(ticker_chunks) > 10 else min(3, len(ticker_chunks))
+                p1_workers = min(2, len(ticker_chunks))
                 with concurrent.futures.ThreadPoolExecutor(max_workers=p1_workers) as p1_executor:
                     chunk_pairs = list(enumerate(ticker_chunks))
                     for i, result in enumerate(p1_executor.map(_download_quote_chunk, chunk_pairs)):
@@ -1774,7 +1763,6 @@ if run_full or run_sma:
                         prog_bar.progress((i + 1) / len(ticker_chunks))
                         status_box.text(f"Phase 1/3: Downloading real-time quotes (Chunk {i+1}/{len(ticker_chunks)})...")
 
-                        # ✅ Save this chunk to DB immediately using actual candle date (never stamp yesterday's bar as today)
                         if _c:
                             _chunk_c = dict(_c); _chunk_o = dict(_o)
                             _chunk_h = dict(_h); _chunk_l = dict(_l); _chunk_v = dict(_v)
@@ -1783,7 +1771,7 @@ if run_full or run_sma:
                                 try:
                                     database.save_today_quotes(ds, cc, co, ch, cl, cv)
                                 except Exception as _sce:
-                                    print(f"Chunk {i+1} save error: {_sce}")
+                                    print(f"Chunk save error: {_sce}")
                             import threading as _p1_save_t
                             _p1_save_t.Thread(
                                 target=_save_chunk_now,
@@ -1791,16 +1779,19 @@ if run_full or run_sma:
                                 daemon=True
                             ).start()
 
-            # Fast filter Price > 0 (removes completely dead/invalid symbols)
-            from local_cache_manager import get_cached_ohlcv
+            # Preload bulk OHLCV cache once for both Phase 1 fallback and Phase 2 reuse
+            from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
+            _tf_short_p1 = "1wk" if "Weekly" in scan_timeframe else ("1mo" if "Monthly" in scan_timeframe else "1d")
+            _preloaded_bulk_cache = bulk_get_cached_ohlcv(raw_symbols, _tf_short_p1)
+
+            # Fast filter Price > 0 using in-memory bulk cache (no per-symbol DB round-trips)
             scan_symbols = []
             for s in raw_symbols:
                 clean_s = s.strip().upper()
                 if close_price_map.get(clean_s, 0.0) > 0.0:
                     scan_symbols.append(s)
                 else:
-                    # Fallback to local cache if Phase 1 failed (e.g. rate limit)
-                    cached_df = get_cached_ohlcv(clean_s, scan_timeframe, ignore_ttl=True)
+                    cached_df = _preloaded_bulk_cache.get(clean_s)
                     if cached_df is not None and not cached_df.empty:
                         last_row = cached_df.iloc[-1]
                         close_price_map[clean_s] = float(last_row['Close'])
@@ -1871,99 +1862,99 @@ if run_full or run_sma:
     
                     status_box.text(f"Phase 2/3: Checking local cache for {scan_timeframe} historical data...")
                     prog_bar.progress(0)
-                    
-                    from local_cache_manager import get_cached_ohlcv, save_to_cache, bulk_get_cached_ohlcv
-                    missing_symbols = []
-    
-                    # Normalize timeframe key to short form for consistent DB storage
-                    # (DB always stores '1d', '1wk', '1mo' — not full label like 'Daily (1d)')
-                    _tf_db_key = yf_interval  # '1d', '1wk', or '1mo' — set above from scan_timeframe
-    
-                    bulk_cached = bulk_get_cached_ohlcv(scan_symbols, _tf_db_key)
+
+                    _tf_db_key = yf_interval  # '1d', '1wk', or '1mo'
+                    bulk_cached = _preloaded_bulk_cache if _tf_db_key == _tf_short_p1 else bulk_get_cached_ohlcv(scan_symbols, _tf_db_key)
                     today_dt_p2 = datetime.now(IST_TIMEZONE).date()
                     min_trade_date_p2 = today_dt_p2 - timedelta(days=4 if today_dt_p2.weekday() in (0, 6) else 2)
 
+                    stale_cached_syms = []
+                    missing_symbols = []
                     for sym in scan_symbols:
                         clean_sym = sym.strip().upper().replace(".NS", "")
                         cached_entry = bulk_cached.get(clean_sym)
-                        # Require at least 50 historical bars AND fresh latest candle
                         if cached_entry is not None and len(cached_entry) >= 50:
                             last_cached_dt_p2 = pd.to_datetime(cached_entry['Date'].iloc[-1]).date()
                             if last_cached_dt_p2 >= min_trade_date_p2:
+                                bulk_data[sym.strip().upper()] = cached_entry
+                            elif _tf_db_key == "1d":
+                                stale_cached_syms.append(clean_sym)
                                 bulk_data[sym.strip().upper()] = cached_entry
                             else:
                                 missing_symbols.append(sym)
                         else:
                             missing_symbols.append(sym)
-                    
+
+                    # Fast delta sync (10d in 250-ticker batches) instead of re-downloading 2 full years
+                    if stale_cached_syms:
+                        status_box.text(f"Phase 2/3: Fast-syncing last 10 days for {len(stale_cached_syms)} cached symbols...")
+                        synced_map = sync_recent_ohlcv(
+                            stale_cached_syms,
+                            {s: bulk_data[s] for s in stale_cached_syms if s in bulk_data},
+                            period="10d",
+                            force=True,
+                            persist_db=True,
+                        )
+                        for s_key, s_df in synced_map.items():
+                            if s_df is not None and not s_df.empty:
+                                bulk_data[s_key.strip().upper()] = s_df
+
+                    transient_failed_syms = []
                     if len(missing_symbols) > 0:
-                        status_box.text(f"Phase 2/3: Downloading {len(missing_symbols)} missing symbols...")
-                        chunk_size = 60
+                        status_box.text(f"Phase 2/3: Downloading full history for {len(missing_symbols)} uncached symbols...")
+                        chunk_size = 100
                         sym_chunks = [missing_symbols[i:i + chunk_size] for i in range(0, len(missing_symbols), chunk_size)]
-                        
+
                         def download_chunk(chunk_idx, chunk):
-                            # Pre-fill with empty DataFrames so Phase 3 does not retry failed/delisted symbols individually
                             chunk_data = {s.strip().upper(): pd.DataFrame() for s in chunk}
                             chunk_ns = [f"{s.strip().upper()}.NS" for s in chunk]
-    
+
                             retries = 0
-                            max_retries = 3
-                            backoff = 2.0
-    
+                            max_retries = 2
+                            backoff = 1.5
+
                             while retries <= max_retries:
                                 try:
-                                    # yfinance 1.x
                                     df_bulk = yf.download(
                                         tickers=chunk_ns,
                                         period=yf_period,
                                         interval=yf_interval,
                                         progress=False,
-                                        threads=False,
+                                        threads=True,
                                         timeout=25
                                     )
-    
                                     if df_bulk is None or df_bulk.empty:
                                         raise ValueError("Empty DataFrame returned from yfinance")
-    
+
                                     for sym in chunk:
                                         sym_ns = f"{sym.strip().upper()}.NS"
-    
                                         try:
                                             if isinstance(df_bulk.columns, pd.MultiIndex):
                                                 all_tickers_bulk = df_bulk.columns.get_level_values(1).unique().tolist()
                                                 matched = next((t for t in all_tickers_bulk if t.upper() == sym_ns.upper()), None)
-    
                                                 if matched is None:
                                                     continue
-    
                                                 ticker_df = df_bulk.xs(matched, axis=1, level=1).copy()
-    
                                             else:
                                                 if len(chunk_ns) == 1:
                                                     ticker_df = df_bulk.copy()
-    
                                                     if isinstance(ticker_df.columns, pd.MultiIndex):
                                                         ticker_df.columns = ticker_df.columns.droplevel(1)
                                                 else:
                                                     continue
-    
+
                                             required_cols = ["Open", "High", "Low", "Close", "Volume"]
-    
                                             if all(col in ticker_df.columns for col in required_cols):
                                                 ticker_df = ticker_df[required_cols].dropna(subset=["Close"])
                                                 ticker_df = ticker_df[ticker_df["Volume"] > 0]
-    
                                                 if not ticker_df.empty:
                                                     ticker_df = ticker_df.reset_index()
                                                     ticker_df.rename(columns={ticker_df.columns[0]: "Date"}, inplace=True)
                                                     ticker_df["Date"] = pd.to_datetime(ticker_df["Date"], utc=True).dt.tz_localize(None)
-    
                                                     chunk_data[sym.strip().upper()] = ticker_df
-    
                                         except Exception:
                                             pass
-    
-                                    # Upload successfully downloaded data to DB in background
+
                                     valid_data = {k: v.copy() for k, v in chunk_data.items() if not v.empty}
                                     if valid_data:
                                         def _upload_chunk(data_dict, tf):
@@ -1974,52 +1965,29 @@ if run_full or run_sma:
                                                 print(f"Error in background chunk upload: {_ce}")
                                         import threading
                                         threading.Thread(target=_upload_chunk, args=(valid_data, _tf_db_key), daemon=True).start()
-    
-                                    return chunk_data
-    
+
+                                    return chunk_data, False
                                 except Exception as chunk_ex:
                                     retries += 1
                                     if retries > max_retries:
-                                        print(f"Batch chunk {chunk_idx+1} failed ({chunk_ex}). Attempting individual ticker fallbacks...")
-                                        # Individual ticker fallback so one bad/delisted ticker doesn't ruin the whole chunk
-                                        for sym in chunk:
-                                            try:
-                                                sym_ns = f"{sym.strip().upper()}.NS"
-                                                s_df = yf.download(tickers=sym_ns, period=yf_period, interval=yf_interval, progress=False, threads=False, timeout=12)
-                                                if s_df is not None and not s_df.empty:
-                                                    if isinstance(s_df.columns, pd.MultiIndex):
-                                                        s_df.columns = s_df.columns.get_level_values(0)
-                                                    req_c = ["Open", "High", "Low", "Close", "Volume"]
-                                                    if all(col in s_df.columns for col in req_c):
-                                                        s_df = s_df[req_c].dropna(subset=["Close"])
-                                                        s_df = s_df[s_df["Volume"] > 0]
-                                                        if not s_df.empty:
-                                                            s_df = s_df.reset_index()
-                                                            s_df.rename(columns={s_df.columns[0]: "Date"}, inplace=True)
-                                                            s_df["Date"] = pd.to_datetime(s_df["Date"], utc=True).dt.tz_localize(None)
-                                                            chunk_data[sym.strip().upper()] = s_df
-                                            except Exception:
-                                                pass
-                                        break
-    
-                                    import time
+                                        print(f"Batch chunk {chunk_idx+1} failed after {max_retries} retries: {chunk_ex}")
+                                        return chunk_data, True
                                     time.sleep(backoff)
-                                    backoff *= 2.0
-    
-                            return chunk_data
-    
+                                    backoff *= 1.5
+
+                            return chunk_data, False
+
                         import time
                         for chunk_idx, chunk in enumerate(sym_chunks):
-                            res = download_chunk(chunk_idx, chunk)
+                            res, chunk_err = download_chunk(chunk_idx, chunk)
                             bulk_data.update(res)
-                            
+                            if chunk_err:
+                                transient_failed_syms.extend(chunk)
                             prog_bar.progress((chunk_idx + 1) / len(sym_chunks))
                             status_box.text(f"Phase 2/3: Downloading historical data (Chunk {chunk_idx+1}/{len(sym_chunks)})...")
-                            
-                            # Add a short sleep between chunks to avoid Yahoo rate limits
                             if chunk_idx < len(sym_chunks) - 1:
-                                time.sleep(0.5)
-    
+                                time.sleep(0.15)
+
                     if len(bulk_data) > 0:
                         st.session_state[cache_key_p2] = bulk_data
             
@@ -2044,29 +2012,22 @@ if run_full or run_sma:
             # Parallel Execution Core
             def process_and_fetch_if_needed(sym, df, benchmark_df, *args):
                 try:
-                    if df is None or len(df) < 50:
-                        clean_sym = sym.strip().upper().replace(".NS", "")
-                        from local_cache_manager import get_cached_ohlcv
-                        cached_cand = get_cached_ohlcv(clean_sym, _tf_db_key, ignore_ttl=True)
+                    clean_sym = sym.strip().upper()
+                    if df is None or len(df) < 15:
+                        # Skip individual Yahoo round-trips for symbols already attempted in Phase 2
+                        if clean_sym in bulk_data:
+                            return {"failed": True, "error": "No historical data available"}
+                        cached_cand = _preloaded_bulk_cache.get(clean_sym)
                         if cached_cand is not None and len(cached_cand) >= 50:
                             df = cached_cand
-                        else:
-                            # Fallback to direct fetch via data_fetcher
-                            try:
-                                from data_fetcher import fetch_ohlcv
-                                fb_df = fetch_ohlcv(sym)
-                                if fb_df is not None and len(fb_df) >= 30:
-                                    df = fb_df
-                            except Exception:
-                                pass
                     if df is None or len(df) < 15:
                         return {"failed": True, "error": "No historical data available"}
                     return process_single_symbol(sym, df, benchmark_df, *args)
                 except Exception as e:
                     print(f"Internal error processing {sym}: {e}")
                     return {"failed": True, "error": str(e)}
-    
-            n_workers = 4
+
+            n_workers = min(8, os.cpu_count() or 4)
             sma_timeframe_val = st.session_state.get("sma_timeframe_tab", "All (Multi-Timeframe Convergence)")
             generator = joblib.Parallel(n_jobs=n_workers, backend="threading", return_as="generator_unordered")(
                 joblib.delayed(process_and_fetch_if_needed)(
@@ -2123,24 +2084,17 @@ if run_full or run_sma:
                 fail_pct = (failed_count / n_stocks) * 100
                 if fail_pct >= 5.0:
                     st.warning(f"⚠️ Failed to process {failed_count} out of {n_stocks} stocks ({fail_pct:.1f}%). Yahoo Finance may be rate-limiting the download. Try running the scan again later or checking your internet connection.")
-            # Retry pass for symbols that failed the first time (often just rate-limited, not actually bad)
-            def _is_empty_data(sym_key):
-                """Safely check if a symbol has no usable data in bulk_data."""
-                v = bulk_data.get(sym_key)
-                if v is None: return True
-                if isinstance(v, pd.DataFrame): return v.empty
-                return True
-    
-            failed_syms_retry = [s for s in scan_symbols if _is_empty_data(s.strip().upper())]
+            # Retry ONLY symbols from chunks that hit transient network errors (skip empty/delisted tickers)
+            failed_syms_retry = list(dict.fromkeys(locals().get("transient_failed_syms", [])))
             if failed_syms_retry:
-                status_box.text(f"Retrying {len(failed_syms_retry)} failed symbols after cool-down...")
-                time.sleep(5)
-                retry_chunk_size = 15
+                status_box.text(f"Retrying {len(failed_syms_retry)} transiently failed symbols...")
+                time.sleep(1.0)
+                retry_chunk_size = 50
                 retry_chunks = [failed_syms_retry[i:i+retry_chunk_size] for i in range(0, len(failed_syms_retry), retry_chunk_size)]
                 for rc_idx, rc in enumerate(retry_chunks):
                     rc_ns = [f"{s.strip().upper()}.NS" for s in rc]
                     try:
-                        df_retry = yf.download(tickers=rc_ns, period=yf_period, interval=yf_interval, progress=False, threads=False, timeout=20)
+                        df_retry = yf.download(tickers=rc_ns, period=yf_period, interval=yf_interval, progress=False, threads=True, timeout=20)
                         if df_retry is not None and not df_retry.empty:
                             for sym in rc:
                                 sym_ns = f"{sym.strip().upper()}.NS"
@@ -2165,18 +2119,11 @@ if run_full or run_sma:
                                             t_df.rename(columns={t_df.columns[0]: "Date"}, inplace=True)
                                             t_df["Date"] = pd.to_datetime(t_df["Date"], utc=True).dt.tz_localize(None)
                                             bulk_data[sym.strip().upper()] = t_df
-                                            # Save to cache in background
-                                            _t_df_copy = t_df.copy()
-                                            _sym_key = sym.strip().upper()
-                                            from local_cache_manager import save_to_cache
-                                            import threading as _rt
-                                            _rt.Thread(target=save_to_cache, args=(_sym_key, _t_df_copy, _tf_db_key), daemon=True).start()
                                 except Exception:
                                     pass
                     except Exception as retry_ex:
                         print(f"Retry chunk {rc_idx+1} failed: {retry_ex}")
-                    import random
-                    time.sleep(random.uniform(1.5, 2.5))
+                    time.sleep(0.3)
                 status_box.text("Retry complete. Re-scanning recovered symbols...")
                 # Re-run process_single_symbol only for the symbols that now have data
                 recovered = [s for s in failed_syms_retry if bulk_data.get(s.strip().upper()) is not None and not bulk_data.get(s.strip().upper()).empty]
@@ -2524,11 +2471,11 @@ st.markdown("---")
 # Get scan cache (used by multiple tabs)
 scan_data = st.session_state.scan_results
 
-(tab_results, tab_detail, tab_screener, tab_mc_news, tab_watchlist, tab_breadth, tab_atlas, tab_swing_finalists, tab_multibagger, tab_ai, tab_sma, tab_sma65,
+(tab_results, tab_detail, tab_screener, tab_mc_news, tab_top_conf, tab_watchlist, tab_breadth, tab_atlas, tab_swing_finalists, tab_multibagger, tab_ai, tab_sma, tab_sma65,
  tab_macross, tab_wave, tab_minervini, tab_monthly, tab_weekly, tab_history,
  tab_vcs, tab_vcp, tab_stage2, tab_vpa, tab_pva_matrix, tab_alerts, tab_volprofile, tab_ema_support, tab_stage_analysis, tab_vpa_squeeze, tab_flat_base, tab_near_30sma, tab_hh_hl,
  tab_vol_ramp, tab_nr_low_sqz, tab_high_mid_sqz, tab_fired_sqz) = st.tabs([
-    "📊 Results", "📈 Detail", "🔍 Screener Check", "📰 MC News", "📋 Watchlist", "🌐 Breadth Ledger", "📊 1M & 3M Atlas", "🚀 Manas Arora VCP", "💎 2x Multibagger Base", "🤖 AI Pattern",
+    "📊 Results", "📈 Detail", "🔍 Screener Check", "📰 MC News", "🎯 Top 10 Confluence", "📋 Watchlist", "🌐 Breadth Ledger", "📊 1M & 3M Atlas", "🚀 Manas Arora VCP", "💎 2x Multibagger Base", "🤖 AI Pattern",
     "📈 20&50 SMA", "🛡️ 65 SMA", "🔄 MA Cross",
     "🌊 Wave", "🏆 Minervini", "📅 Monthly", "📈 Weekly",
     "📅 History", "📉 Dan Zanger Scanner", "🎯 VCP+Minervini", "🚀 Stage2 Brk",
@@ -2562,6 +2509,8 @@ _render_tab_safe(tab_detail, "tabs.tab_detail", "Detail")
 _render_tab_safe(tab_screener, "tabs.tab_screener_check", "Screener Check")
 
 _render_tab_safe(tab_mc_news, "tabs.tab_moneycontrol_news", "MC News")
+
+_render_tab_safe(tab_top_conf, "tabs.tab_top_confluence", "Top 10 Confluence")
 
 # ==============================================================================
 # TAB 3: WATCHLIST
