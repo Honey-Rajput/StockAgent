@@ -73,6 +73,14 @@ def get_cached_ohlcv(symbol: str, timeframe: str = "1d", ignore_ttl: bool = Fals
         
         # Require at least 30 historical bars to avoid poisoning charts and indicators with truncated history
         if not rows or len(rows) < 30:
+            if timeframe == "1d":
+                try:
+                    from github_cache import load_ohlcv_snapshot_from_github
+                    snap = load_ohlcv_snapshot_from_github(symbols=[clean_sym])
+                    if clean_sym in snap:
+                        return snap[clean_sym]
+                except Exception:
+                    pass
             return None
             
         columns = [desc[0] for desc in cur.description]
@@ -138,6 +146,18 @@ def bulk_get_cached_ohlcv(symbols: list, timeframe: str = "1d", min_latest_date:
                         result_dict[sym] = df_sym
                     
         cur.close()
+        if timeframe == "1d" and min_latest_date is None and len(result_dict) < min(100, max(1, len(clean_syms) // 2)):
+            try:
+                from github_cache import load_ohlcv_snapshot_from_github
+                gh_map = load_ohlcv_snapshot_from_github(symbols=clean_syms)
+                for sym, gh_df in gh_map.items():
+                    if sym in result_dict:
+                        result_dict[sym] = _merge_recent_bars(gh_df, result_dict[sym])
+                    else:
+                        result_dict[sym] = gh_df
+            except Exception as _gh_err:
+                print(f"GitHub OHLCV fallback error (non-fatal): {_gh_err}")
+
         if cache_key is not None and result_dict:
             with _BULK_MEM_LOCK:
                 if len(_BULK_MEM_CACHE) >= 4:

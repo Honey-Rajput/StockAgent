@@ -18,6 +18,7 @@ Thumbs.db
 
 # Cache files
 vdu_scanner/*_cache.json
+vdu_scanner/ohlcv_1d_snapshot.csv.gz
 
 *.db
 vdu_scanner/scratch/

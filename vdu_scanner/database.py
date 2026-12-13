@@ -181,17 +181,22 @@ def get_connection():
                 conn.autocommit = True
                 return PostgresConnectionWrapper(conn, pool)
         except Exception as e:
-            print(f"PostgreSQL connection error: {e}. Retrying pool in 0.3s...")
-            time.sleep(0.3)
-            try:
-                pool = get_postgres_pool()
-                if pool:
-                    conn = pool.getconn()
-                    conn.autocommit = True
-                    return PostgresConnectionWrapper(conn, pool)
-            except Exception as e2:
-                _pg_cooldown_until = time.time() + 120.0
-                print(f"PostgreSQL connection error after retry: {e2}. Falling back to SQLite (120s cooldown).")
+            err_msg = str(e).lower()
+            if "quota" in err_msg:
+                _pg_cooldown_until = time.time() + 1800.0
+                print(f"PostgreSQL quota exceeded ({e}). Switching to SQLite/GitHub cache (30m cooldown).")
+            else:
+                print(f"PostgreSQL connection error: {e}. Retrying pool in 0.3s...")
+                time.sleep(0.3)
+                try:
+                    pool = get_postgres_pool()
+                    if pool:
+                        conn = pool.getconn()
+                        conn.autocommit = True
+                        return PostgresConnectionWrapper(conn, pool)
+                except Exception as e2:
+                    _pg_cooldown_until = time.time() + 300.0
+                    print(f"PostgreSQL connection error after retry: {e2}. Falling back to SQLite (5m cooldown).")
 
     global _conn
     if _conn is None:

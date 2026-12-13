@@ -1,40 +1,59 @@
-name: Update Scanner Database
+name: Update GitHub OHLCV & Scan Cache
 
 on:
+  schedule:
+    # Mon-Fri at 11:30 UTC (5:00 PM IST, after NSE close & Yahoo settlement)
+    - cron: '30 11 * * 1-5'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  update-db:
+  update-github-cache:
     runs-on: ubuntu-latest
-    
+
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
-      
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.10'
-        cache: 'pip'
-        
-    - name: Install Dependencies
-      run: |
-        cd vdu_scanner
-        pip install -r requirements.txt
-        
-    - name: Run Quick Scan (Update DB)
-      run: |
-        cd vdu_scanner
-        python run_quick_scan.py
-      
-    - name: Commit and Push Changes
-      run: |
-        git config --global user.name 'github-actions[bot]'
-        git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-        git add -f scanner_data.db
-        if git diff --staged --quiet; then
-          echo "No changes to commit"
-          exit 0
-        fi
-        git commit -m "Automated database update [skip ci]"
-        git push
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          cd vdu_scanner
+          pip install -r requirements.txt
+
+      - name: Run Incremental EOD Sync & Snapshot Builder
+        run: |
+          cd vdu_scanner
+          python update_github_cache.py --ohlcv-out /tmp/ohlcv_1d_snapshot.csv.gz
+
+      - name: Push Rolling OHLCV Snapshot to Orphan ohlcv-cache Branch (Zero Bloat)
+        run: |
+          mkdir -p /tmp/ohlcv_branch
+          cp /tmp/ohlcv_1d_snapshot.csv.gz /tmp/ohlcv_branch/ohlcv_1d_snapshot.csv.gz
+          cd /tmp/ohlcv_branch
+          git init -b ohlcv-cache
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git add ohlcv_1d_snapshot.csv.gz
+          git commit -m "chore(cache): update rolling 2Y OHLCV snapshot [skip ci]"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push -f origin ohlcv-cache
+
+      - name: Commit & Push Scan Snapshot to main
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+          git add vdu_scanner/last_scan_snapshot.json
+          if git diff --staged --quiet; then
+            echo "No scan snapshot changes to commit"
+            exit 0
+          fi
+          git commit -m "chore(scan): automated EOD scan snapshot update [skip ci]"
+          git push
