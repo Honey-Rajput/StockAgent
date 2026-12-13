@@ -71,12 +71,14 @@ def save_scan_snapshot(session_state: Any, path: str | None = None) -> bool:
         "scan_results_date": session_state.get("scan_results_date") or "",
         "total_scanned": int(session_state.get("total_scanned") or 0),
     }
-    has_any = False
+    has_any = payload["total_scanned"] > 0
     for key in _SNAPSHOT_LIST_KEYS:
         val = session_state.get(key)
-        if isinstance(val, list) and len(val) > 0:
-            payload[key] = _json_sanitize(val)
-            has_any = True
+        if isinstance(val, list):
+            if len(val) > 0 or key == "scan_results":
+                payload[key] = _json_sanitize(val)
+                if len(val) > 0:
+                    has_any = True
     if not has_any:
         return False
 
@@ -114,8 +116,12 @@ def hydrate_session_from_snapshot(session_state: Any, path: str | None = None) -
         return False
 
     hydrated = False
+    has_db_scan = bool(session_state.get("scan_results_date"))
     had_primary = bool(session_state.get("scan_results"))
     for key in _SNAPSHOT_LIST_KEYS:
+        # Preserve an intentional 0-breakout scan already recorded in DB for scan_results_date
+        if key == "scan_results" and has_db_scan:
+            continue
         if not session_state.get(key):
             rows = snap.get(key)
             if isinstance(rows, list) and len(rows) > 0:

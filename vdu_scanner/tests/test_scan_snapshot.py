@@ -47,6 +47,11 @@ def test_save_and_hydrate_scan_snapshot(tmp_path):
     assert cold_state["total_scanned"] == 1400
     assert cold_state["loaded_from_snapshot"] is True
 
+    # Intentional 0-breakout DB run (scan_results_date set) must NOT be overwritten by old snapshot breakouts
+    zero_db_state = {"scan_results": [], "scan_results_date": "2026-12-13", "total_scanned": 950}
+    hydrate_session_from_snapshot(zero_db_state, path=str(snap_file))
+    assert zero_db_state["scan_results"] == []
+
 
 def test_cleanup_old_data_preserves_latest_scan_date(tmp_path):
     db_file = tmp_path / "test_cleanup.db"
