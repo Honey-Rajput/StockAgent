@@ -8,6 +8,8 @@ Increasing Volume, Squeeze/NR7, plus cached DB MA/VPA/Breakout strategies), calc
 
 from __future__ import annotations
 
+import json
+import os
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -27,6 +29,10 @@ from utils import get_day_change_badge_html
 
 _CACHE_DATA_KEY = "top_confluence_raw_cache"
 _SCREENER_CACHE_KEY = "top_confluence_screener_cache"
+_SCREENER_SNAPSHOT_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "screener_audit_snapshot.json",
+)
 
 # Uniform descriptor table for DB strategy hits: (table_key, getter_name, tab_label, optional_arg)
 _DB_TAB_SOURCES: tuple[tuple[str, str, str, str | None], ...] = (
@@ -358,11 +364,53 @@ def audit_symbol_screener(symbol: str) -> dict:
     }
 
 
-def _audit_symbols_batch(symbols: list[str], cache: dict[str, dict]) -> dict[str, dict]:
-    pending = [s for s in symbols if s not in cache or not cache[s].get("ok")]
+def load_screener_audit_cache(path: str | None = None) -> dict[str, dict]:
+    """Load persisted Screener.in audit dictionary if present."""
+    target = path or _SCREENER_SNAPSHOT_PATH
+    if not os.path.exists(target):
+        return {}
+    try:
+        with open(target, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_screener_audit_cache(cache: dict[str, dict], path: str | None = None) -> bool:
+    """Persist valid Screener.in audit entries so cold boots immediately show audit scores."""
+    target = path or _SCREENER_SNAPSHOT_PATH
+    clean = {k: v for k, v in (cache or {}).items() if isinstance(v, dict) and v.get("ok")}
+    if not clean:
+        return False
+    try:
+        with open(target, "w", encoding="utf-8") as fh:
+            json.dump(clean, fh, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
+def get_shared_screener_cache() -> dict[str, dict]:
+    """Return session Screener cache pre-hydrated with saved snapshot entries."""
+    if _SCREENER_CACHE_KEY not in st.session_state:
+        st.session_state[_SCREENER_CACHE_KEY] = load_screener_audit_cache()
+    elif not st.session_state[_SCREENER_CACHE_KEY]:
+        st.session_state[_SCREENER_CACHE_KEY].update(load_screener_audit_cache())
+    return st.session_state[_SCREENER_CACHE_KEY]
+
+
+def _audit_symbols_batch(
+    symbols: list[str],
+    cache: dict[str, dict],
+    *,
+    force_refresh: bool = False,
+    persist: bool = True,
+) -> dict[str, dict]:
+    pending = symbols if force_refresh else [s for s in symbols if s not in cache or not cache[s].get("ok")]
     if not pending:
         return cache
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=3) as pool:
         futs = {pool.submit(audit_symbol_screener, sym): sym for sym in pending}
         for fut in as_completed(futs):
             sym = futs[fut]
@@ -370,6 +418,8 @@ def _audit_symbols_batch(symbols: list[str], cache: dict[str, dict]) -> dict[str
                 cache[sym] = fut.result()
             except Exception as exc:
                 cache[sym] = {"ok": False, "error": str(exc)}
+    if persist:
+        save_screener_audit_cache(cache)
     return cache
 
 
@@ -391,7 +441,13 @@ def _format_screener_cell(audit: dict | None) -> str:
     )
 
 
-def _render_confluence_table(rows: list[dict], screener_cache: dict[str, dict]) -> None:
+def _render_confluence_table(
+    rows: list[dict],
+    screener_cache: dict[str, dict],
+    *,
+    score_key: str = "conf_score",
+    score_label: str = "Score",
+) -> None:
     rows_html: list[str] = []
     for r in rows:
         sym = r["symbol"]
@@ -399,7 +455,7 @@ def _render_confluence_table(rows: list[dict], screener_cache: dict[str, dict]) 
         rank_badge = "🥇 #1" if rank_num == 1 else ("🥈 #2" if rank_num == 2 else ("🥉 #3" if rank_num == 3 else f"#{rank_num}"))
         rank_col = "#fbbf24" if rank_num <= 3 else "#94a3b8"
 
-        sc = float(r["conf_score"])
+        sc = float(r.get(score_key, r["conf_score"]))
         sc_col = "#00e676" if sc >= 70 else ("#38bdf8" if sc >= 55 else "#fbbf24")
         sc_bg = "rgba(0,230,118,0.14)" if sc >= 70 else ("rgba(56,189,248,0.14)" if sc >= 55 else "rgba(251,191,36,0.12)")
 
@@ -454,7 +510,7 @@ def _render_confluence_table(rows: list[dict], screener_cache: dict[str, dict]) 
         '<table style="width:100%;border-collapse:collapse;font-size:0.82rem;">'
         '<thead><tr style="background:rgba(255,255,255,0.04);border-bottom:1px solid rgba(255,255,255,0.12);color:#94a3b8;font-size:0.74rem;text-transform:uppercase;">'
         '<th style="padding:10px 6px;">Rank</th>'
-        '<th style="padding:10px 6px;">Score</th>'
+        f'<th style="padding:10px 6px;">{score_label}</th>'
         '<th style="padding:10px 6px;text-align:left;">Stock</th>'
         '<th style="padding:10px 6px;text-align:right;">CMP / Day</th>'
         '<th style="padding:10px 6px;text-align:right;">SL / Risk</th>'
@@ -559,7 +615,7 @@ def render() -> None:
             or search_q in str(r.get("tabs_str", "")).upper()
         ]
 
-    screener_cache: dict[str, dict] = st.session_state.setdefault(_SCREENER_CACHE_KEY, {})
+    screener_cache: dict[str, dict] = get_shared_screener_cache()
     if sort_by == "🟢 Screener Fund Score ↓":
         ranked.sort(
             key=lambda r: (
