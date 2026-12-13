@@ -1580,7 +1580,6 @@ def get_available_scan_dates() -> list[str]:
                 ) combined_dates ORDER BY scan_date DESC;
             """)
             rows = cur.fetchall()
-            cur.close()
             quick_dates = []
             for r in rows:
                 val = r[0] if isinstance(r, (list, tuple)) else r['scan_date']
@@ -1589,6 +1588,7 @@ def get_available_scan_dates() -> list[str]:
                     if s not in ('None', 'nan', ''):
                         quick_dates.append(s)
             if quick_dates:
+                cur.close()
                 with _scan_dates_cache_lock:
                     _avail_dates_cache = (time.time(), list(quick_dates))
                 return quick_dates
@@ -1684,11 +1684,17 @@ def cleanup_old_data(days: int = 30):
         conn = get_connection()
         cur = conn.cursor()
         
-        # Validate all tables before deletion
+        # Validate all tables before deletion; always preserve at least each table's latest scan_date
         for table in tables:
             validate_table(table)
             try:
-                cur.execute(f"DELETE FROM {table} WHERE scan_date < ?", (cutoff_date,))
+                cur.execute(f"SELECT MAX(scan_date) FROM {table}")
+                max_row = cur.fetchone()
+                latest_dt = max_row[0] if max_row and max_row[0] else None
+                if latest_dt:
+                    cur.execute(f"DELETE FROM {table} WHERE scan_date < ? AND scan_date != ?", (cutoff_date, latest_dt))
+                else:
+                    cur.execute(f"DELETE FROM {table} WHERE scan_date < ?", (cutoff_date,))
             except Exception as e:
                 print(f"Failed to cleanup table {table}: {e}")
                 

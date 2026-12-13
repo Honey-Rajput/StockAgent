@@ -55,6 +55,59 @@ import database
 import ai_detector
 
 
+def _run_quick_live_vdu_scan() -> list[dict]:
+    """Run a fast live VDU Breakout scan over cached/10d-synced NSE Top-1500 OHLCV."""
+    from data_fetcher import get_top1500_nse_symbols
+    from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
+    from scan_snapshot import save_scan_snapshot
+
+    syms = [s.strip().upper().replace(".NS", "") for s in get_top1500_nse_symbols() if s.strip()]
+    bulk = bulk_get_cached_ohlcv(syms, "1d")
+    if len(bulk) < 50:
+        import yfinance as yf
+        from data_fetcher import _flatten_yf_dataframe
+        # Cold-container cloud fallback: download 6m bars in 150-ticker batches so scan_stock has >= 90 bars
+        for i in range(0, len(syms), 150):
+            chunk = syms[i:i + 150]
+            try:
+                raw = yf.download([f"{s}.NS" for s in chunk], period="9mo", interval="1d", progress=False, threads=True, timeout=20)
+                if raw is None or raw.empty:
+                    continue
+                for s in chunk:
+                    s_df = _flatten_yf_dataframe(raw, symbol_ns=f"{s}.NS")
+                    if s_df is not None and len(s_df) >= 50:
+                        bulk[s] = s_df
+            except Exception:
+                continue
+    else:
+        bulk = sync_recent_ohlcv(syms, bulk, period="10d", force=True, persist_db=False)
+
+    min_vr = float(st.session_state.get("vdu_min_vol_ratio_v10", MIN_VOLUME_RATIO))
+    min_pc = float(st.session_state.get("vdu_min_price_chg_v10", MIN_PRICE_CHANGE))
+    dry_rng = st.session_state.get("dry_zone_range", (DRY_ZONE_MIN_DAYS, DRY_ZONE_MAX_DAYS))
+    min_dry, max_dry = int(dry_rng[0]), int(dry_rng[1])
+
+    hits = []
+    for sym in syms:
+        df = bulk.get(sym)
+        if df is None or len(df) < 50:
+            continue
+        res = scan_stock(sym, df, min_dry_days=min_dry, max_dry_days=max_dry, min_volume_ratio=min_vr, min_price_change=min_pc)
+        if res:
+            res.pop("df", None)
+            hits.append(res)
+
+    hits.sort(key=lambda x: x.get("signal_strength", 0.0), reverse=True)
+    today_str = get_market_date(for_display=False)
+    st.session_state.scan_results = hits
+    st.session_state.total_scanned = len(bulk)
+    st.session_state["scan_results_date"] = today_str
+    st.session_state["fresh_scan_executed"] = True
+    st.session_state.last_scanned = f"{today_str} (Quick Live VDU)"
+    save_scan_snapshot(st.session_state)
+    return hits
+
+
 def render():
     scan_data = st.session_state.get('scan_results', [])
     is_admin = st.session_state.get('is_admin', False)
@@ -86,16 +139,24 @@ def render():
         if _scan_date_display and scan_data:
             if st.session_state.get('fresh_scan_executed', False):
                 st.success(f"🟢 **Showing fresh live scan results ({_scan_date_display})** — {flagged_count} VDU Breakout(s) identified across {total_scanned} stocks.")
+            elif st.session_state.get('loaded_from_snapshot', False):
+                st.info(f"📅 **Showing last saved snapshot ({_scan_date_display})** — DB cache was empty/over-quota. Click **'Run Full Scanner'** in the sidebar or **'⚡ Quick Live VDU Scan'** for today's live scan.")
             else:
-                st.info(f"📅 **Showing scan results from: {_scan_date_display}** — Refresh auto-loaded these from the database. Click **'Run Full Scanner'** in the sidebar to get today's fresh results.")
+                st.info(f"📅 **Showing scan results from: {_scan_date_display}** — Auto-loaded from the database. Click **'Run Full Scanner'** in the sidebar to get today's fresh results.")
 
         # 2. Main Scan Table
-        # NOTE: Use len(scan_data) not total_scanned==0 because DB-loaded results
-        # have scan_data populated but total_scanned may be 0 from scan_logs.
-        if scan_data is None:
-            st.info("💡 Get started by configuring your universe in the sidebar and clicking '**Run Scanner**'.")
-        elif len(scan_data) == 0:
-            st.info("ℹ️ No VDU breakouts found today matching these criteria. Try lowering the thresholds in the sidebar (e.g. Min Volume Ratio or Min Price Change) and re-running.")
+        if scan_data is None or len(scan_data) == 0:
+            c_msg, c_qbtn = st.columns([3.2, 1.4])
+            with c_msg:
+                if scan_data is None:
+                    st.info("💡 Get started by clicking '**Run Full Scanner**' in the sidebar or '**⚡ Quick Live VDU Scan**' on the right.")
+                else:
+                    st.info("ℹ️ No saved VDU breakouts loaded (Neon DB quota exceeded / no breakouts matched current filters). Run a quick live VDU scan or loosen sidebar thresholds.")
+            with c_qbtn:
+                if st.button("⚡ Quick Live VDU Scan", key="res_quick_live_vdu_btn", type="primary", use_container_width=True):
+                    with st.spinner("Running quick live VDU scan across NSE Top-1500..."):
+                        _run_quick_live_vdu_scan()
+                    st.rerun()
         else:
             # Sort results descending by score
             sorted_scan = sorted(scan_data, key=lambda x: x['signal_strength'], reverse=True)

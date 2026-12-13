@@ -1294,6 +1294,13 @@ if not st.session_state.get('db_cache_checked', False):
     except Exception as e:
         print(f"Error during auto database cache loading: {e}")
 
+    # Snapshot JSON fallback: ensures Streamlit Cloud / offline starts still show the last saved scan
+    try:
+        from scan_snapshot import hydrate_session_from_snapshot
+        hydrate_session_from_snapshot(st.session_state)
+    except Exception as _snap_err:
+        print(f"Snapshot hydration error (non-fatal): {_snap_err}")
+
 st.sidebar.markdown('### ⚡ Performance Settings')
 enable_background_scans = st.sidebar.checkbox("Enable Auto-Background Scans", value=False, help="Disabled by default on Streamlit Cloud for fast, snappy performance. Enable only if you want automatic live background scans.")
 
@@ -1536,6 +1543,11 @@ if col1.button("💾 Save Results", help="Force save all current results to the 
         if st.session_state.get('near_30sma_monthly_results'): database.save_near_30sma_monthly_only(today_str, st.session_state['near_30sma_monthly_results'])
         if st.session_state.get('vpa_squeeze_weekly_results'): database.save_vpa_squeeze_weekly_only(today_str, st.session_state['vpa_squeeze_weekly_results'])
         if st.session_state.get('vpa_squeeze_monthly_results'): database.save_vpa_squeeze_monthly_only(today_str, st.session_state['vpa_squeeze_monthly_results'])
+        try:
+            from scan_snapshot import save_scan_snapshot
+            save_scan_snapshot(st.session_state)
+        except Exception as _ss_err:
+            print(f"Snapshot save error (non-fatal): {_ss_err}")
         
     st.sidebar.success(f"Saved results for {today_str}!")
 
@@ -2386,6 +2398,12 @@ if run_full or run_sma:
                 print(f"[DB SAVE ERROR] Failed to cache scan results: {db_err}")
                 print(traceback.format_exc())
                 st.sidebar.warning(f"⚠️ Results shown but DB save failed: {db_err}")
+
+            try:
+                from scan_snapshot import save_scan_snapshot
+                save_scan_snapshot(st.session_state)
+            except Exception as _snap_save_err:
+                print(f"Snapshot save warning: {_snap_save_err}")
             
             # Highlight large failure rate
             if n_stocks > 0 and (failed_count / n_stocks) > 0.20:

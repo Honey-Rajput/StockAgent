@@ -605,7 +605,9 @@ def fetch_ohlcv_timeframe(symbol: str, interval: str = "1d", period: str = None)
 # MARKET CONDITION & RELATIVE STRENGTH HELPERS
 # =============================================================================
 
-@st.cache_data(ttl=900, show_spinner=False)
+_MARKET_HEALTH_CACHE: tuple[float, dict] | None = None
+
+
 def get_market_condition() -> dict:
     """
     Returns Nifty 50 market health based on price vs 50-DMA and 200-DMA.
@@ -613,47 +615,82 @@ def get_market_condition() -> dict:
     - 'Caution'  : CMP > SMA200 but below SMA50  (above long-term trend but weak near-term)
     - 'Bearish'  : CMP < SMA200  (downtrend — avoid new buys, reduce exposure)
 
-    Cached for 15 minutes to avoid redundant API calls on each Streamlit re-render.
+    Caches valid non-zero responses for 15 minutes; never caches transient 'Unknown' failures.
     """
+    global _MARKET_HEALTH_CACHE
+    import time as _time
+    now = _time.time()
+    if _MARKET_HEALTH_CACHE is not None and (now - _MARKET_HEALTH_CACHE[0]) < 900:
+        return dict(_MARKET_HEALTH_CACHE[1])
+
+    df = None
     try:
-        df = yf.download("^NSEI", period="250d", interval="1d", progress=False)
-        if df is None or df.empty:
-            return {'status': 'Unknown', 'emoji': '⚪', 'cmp': 0.0, 'sma50': 0.0, 'sma200': 0.0, 'change_pct': 0.0}
+        df = yf.download("^NSEI", period="250d", interval="1d", progress=False, timeout=10)
+    except Exception:
+        df = None
 
-        # Flatten MultiIndex if needed (yfinance 1.x)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        if 'Price' in df.columns and 'Close' not in df.columns:
-            df.rename(columns={'Price': 'Close'}, inplace=True)
+    if df is None or df.empty:
+        try:
+            df = yf.Ticker("^NSEI").history(period="1y", interval="1d")
+        except Exception:
+            df = None
 
-        close = df['Close'].dropna()
-        if len(close) < 50:
-            return {'status': 'Unknown', 'emoji': '⚪', 'cmp': 0.0, 'sma50': 0.0, 'sma200': 0.0, 'change_pct': 0.0}
+    try:
+        if df is not None and not df.empty:
+            if isinstance(df.columns, pd.MultiIndex):
+                df.columns = df.columns.get_level_values(0)
+            if 'Price' in df.columns and 'Close' not in df.columns:
+                df.rename(columns={'Price': 'Close'}, inplace=True)
 
-        cmp     = float(close.iloc[-1])
-        sma50   = float(close.rolling(50).mean().iloc[-1])
-        sma200  = float(close.rolling(200).mean().iloc[-1]) if len(close) >= 200 else sma50
-        prev_close = float(close.iloc[-2]) if len(close) >= 2 else cmp
-        change_pct = round((cmp - prev_close) / prev_close * 100, 2) if prev_close > 0 else 0.0
+            close = df['Close'].dropna()
+            if len(close) >= 50:
+                cmp = float(close.iloc[-1])
+                sma50 = float(close.rolling(50).mean().iloc[-1])
+                sma200 = float(close.rolling(200).mean().iloc[-1]) if len(close) >= 200 else sma50
+                prev_close = float(close.iloc[-2]) if len(close) >= 2 else cmp
+                change_pct = round((cmp - prev_close) / prev_close * 100, 2) if prev_close > 0 else 0.0
 
-        if cmp > sma50 and sma50 > sma200:
-            status, emoji = 'Bullish', '🟢'
-        elif cmp > sma200:
-            status, emoji = 'Caution', '🟡'
-        else:
-            status, emoji = 'Bearish', '🔴'
+                if cmp > sma50 and sma50 > sma200:
+                    status, emoji = 'Bullish', '🟢'
+                elif cmp > sma200:
+                    status, emoji = 'Caution', '🟡'
+                else:
+                    status, emoji = 'Bearish', '🔴'
 
-        return {
-            'status':     status,
-            'emoji':      emoji,
-            'cmp':        round(cmp, 2),
-            'sma50':      round(sma50, 2),
-            'sma200':     round(sma200, 2),
-            'change_pct': change_pct,
-        }
+                res = {
+                    'status':     status,
+                    'emoji':      emoji,
+                    'cmp':        round(cmp, 2),
+                    'sma50':      round(sma50, 2),
+                    'sma200':     round(sma200, 2),
+                    'change_pct': change_pct,
+                }
+                if cmp > 0:
+                    _MARKET_HEALTH_CACHE = (_time.time(), dict(res))
+                return res
     except Exception as e:
         logger.error("get_market_condition error: %s", e)
-        return {'status': 'Unknown', 'emoji': '⚪', 'cmp': 0.0, 'sma50': 0.0, 'sma200': 0.0, 'change_pct': 0.0}
+
+    # Secondary fallback via breadth_ledger's Nifty snapshot if Yahoo throttles cloud IP
+    try:
+        from breadth_ledger import fetch_breadth_data
+        b_data = fetch_breadth_data() or {}
+        n_info = b_data.get("nifty") or {}
+        idx_chg = b_data.get("indexChg") or {}
+        b_cmp = float(n_info.get("close") or n_info.get("cmp") or 0.0)
+        b_sma50 = float(n_info.get("sma50") or n_info.get("ma50") or 0.0)
+        b_sma200 = float(n_info.get("sma200") or n_info.get("ma200") or 0.0)
+        b_chg = float(idx_chg.get("nifty", n_info.get("chg", 0.0)) or 0.0)
+        if b_cmp > 0:
+            if b_sma50 > 0 and b_sma200 > 0:
+                status, emoji = ('Bullish', '🟢') if (b_cmp > b_sma50 > b_sma200) else (('Caution', '🟡') if b_cmp > b_sma200 else ('Bearish', '🔴'))
+            else:
+                status, emoji = 'Caution', '🟡'
+            return {'status': status, 'emoji': emoji, 'cmp': round(b_cmp, 2), 'sma50': round(b_sma50, 2), 'sma200': round(b_sma200, 2), 'change_pct': round(b_chg, 2)}
+    except Exception:
+        pass
+
+    return {'status': 'Unknown', 'emoji': '⚪', 'cmp': 0.0, 'sma50': 0.0, 'sma200': 0.0, 'change_pct': 0.0}
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
