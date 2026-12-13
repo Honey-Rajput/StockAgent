@@ -526,6 +526,80 @@ def _render_confluence_table(
     )
 
 
+def build_confluence_export_df(rows: list[dict], screener_cache: dict[str, dict]) -> pd.DataFrame:
+    """Build export DataFrame with technical, SL/target, and audited Screener columns."""
+    export_rows = []
+    for r in rows or []:
+        au = (screener_cache or {}).get(r["symbol"], {})
+        au_ok = bool(au.get("ok"))
+        export_rows.append({
+            "Rank": r.get("rank"),
+            "Blended Score": r.get("blended_score"),
+            "Tech Score": r.get("conf_score"),
+            "Symbol": r.get("symbol"),
+            "Sector": r.get("sector"),
+            "CMP": r.get("cmp"),
+            "Day Chg %": r.get("day_change_pct"),
+            "Stop Loss": r.get("sl"),
+            "Risk %": r.get("risk_pct"),
+            "Target +20%": r.get("target_20"),
+            "Target +30%": r.get("target_30"),
+            "1M %": r.get("ret_1m"),
+            "3M %": r.get("ret_3m"),
+            "Off 1M High %": r.get("off_1m_high"),
+            "RS vs Nifty %": r.get("rs_nifty"),
+            "Squeeze": r.get("sqz_display"),
+            "Burst Power": r.get("burst_power"),
+            "Tabs Count": r.get("tab_count"),
+            "Tabs Matched": r.get("tabs_str"),
+            "Screener Score": au.get("score") if au_ok else r.get("fund_score"),
+            "Screener Verdict": au.get("verdict") if au_ok else None,
+            "P/E": au.get("pe") if au_ok else r.get("pe"),
+            "ROCE %": au.get("roce") if au_ok else r.get("roce"),
+            "D/E": au.get("de") if au_ok else r.get("de"),
+            "Why Selected": r.get("reason"),
+        })
+    df_out = pd.DataFrame(export_rows)
+    if "Blended Score" in df_out.columns and df_out["Blended Score"].isna().all():
+        df_out = df_out.drop(columns=["Blended Score"])
+    return df_out
+
+
+def _render_confluence_export_bar(
+    all_rows: list[dict],
+    disp_rows: list[dict],
+    screener_cache: dict[str, dict],
+    file_prefix: str,
+    key_prefix: str,
+) -> None:
+    """Render export controls for both the full Qualified Pool and visible Top N picks."""
+    e1, e2, e3, _ = st.columns([2.2, 1.8, 2.2, 2.4])
+    with e1:
+        st.download_button(
+            f"📥 Export All Qualified CSV ({len(all_rows)})",
+            build_confluence_export_df(all_rows, screener_cache).to_csv(index=False).encode("utf-8"),
+            file_name=f"{file_prefix}_all_{len(all_rows)}.csv",
+            mime="text/csv",
+            key=f"{key_prefix}_csv_all",
+        )
+    with e2:
+        st.download_button(
+            f"📥 Export Top {len(disp_rows)} CSV",
+            build_confluence_export_df(disp_rows, screener_cache).to_csv(index=False).encode("utf-8"),
+            file_name=f"{file_prefix}_top_{len(disp_rows)}.csv",
+            mime="text/csv",
+            key=f"{key_prefix}_csv",
+        )
+    with e3:
+        st.download_button(
+            f"📋 TradingView List ({len(all_rows)} .txt)",
+            ",".join(f"NSE:{r['symbol']}" for r in all_rows).encode("utf-8"),
+            file_name=f"{file_prefix}_all_tv.txt",
+            mime="text/plain",
+            key=f"{key_prefix}_tv_export",
+        )
+
+
 def render() -> None:
     st.markdown("### 🎯 Top 10 Multi-Tab Confluence Picks (1–2 Month Swing)")
     st.markdown(
@@ -648,51 +722,6 @@ def render() -> None:
         return
 
     # Export bar
-    e1, e2, _ = st.columns([1.6, 2.0, 5.0])
-    with e1:
-        export_rows = []
-        for r in disp:
-            au = screener_cache.get(r["symbol"], {})
-            export_rows.append({
-                "Rank": r["rank"],
-                "Score": r["conf_score"],
-                "Symbol": r["symbol"],
-                "Sector": r["sector"],
-                "CMP": r["cmp"],
-                "Day Chg %": r["day_change_pct"],
-                "Stop Loss": r["sl"],
-                "Risk %": r["risk_pct"],
-                "Target +20%": r["target_20"],
-                "Target +30%": r["target_30"],
-                "1M %": r["ret_1m"],
-                "3M %": r["ret_3m"],
-                "Off 1M High %": r["off_1m_high"],
-                "RS vs Nifty %": r["rs_nifty"],
-                "Squeeze": r["sqz_display"],
-                "Burst Power": r["burst_power"],
-                "Tabs Count": r["tab_count"],
-                "Tabs Matched": r["tabs_str"],
-                "Screener Score": au.get("score") if au.get("ok") else None,
-                "Screener Verdict": au.get("verdict") if au.get("ok") else None,
-                "P/E": au.get("pe") if au.get("ok") else None,
-                "ROCE %": au.get("roce") if au.get("ok") else None,
-                "D/E": au.get("de") if au.get("ok") else None,
-                "Why Selected": r["reason"],
-            })
-        st.download_button(
-            "📥 Export CSV",
-            pd.DataFrame(export_rows).to_csv(index=False).encode("utf-8"),
-            file_name="top_confluence_picks.csv",
-            mime="text/csv",
-            key="tc_csv",
-        )
-    with e2:
-        st.download_button(
-            "📋 TradingView List (.txt)",
-            ",".join(f"NSE:{r['symbol']}" for r in disp).encode("utf-8"),
-            file_name="top_confluence_picks_tv.txt",
-            mime="text/plain",
-            key="tc_tv_export",
-        )
+    _render_confluence_export_bar(ranked, disp, screener_cache, "top_confluence", "tc")
 
     _render_confluence_table(disp, screener_cache)

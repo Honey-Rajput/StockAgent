@@ -14,6 +14,7 @@ import streamlit as st
 from tabs.tab_top_confluence import (
     _CACHE_DATA_KEY,
     _audit_symbols_batch,
+    _render_confluence_export_bar,
     _render_confluence_table,
     _run_universe_confluence_collection,
     compute_confluence_candidates,
@@ -225,47 +226,6 @@ def render() -> None:
         )
         return
 
-    e1, e2, _ = st.columns([1.6, 2.0, 5.0])
-    with e1:
-        export_rows = [
-            {
-                "Rank": r["rank"],
-                "Blended Score": r["blended_score"],
-                "Screener Score": r["fund_score"],
-                "Tech Score": r["conf_score"],
-                "Symbol": r["symbol"],
-                "Sector": r["sector"],
-                "CMP": r["cmp"],
-                "Stop Loss": r["sl"],
-                "Risk %": r["risk_pct"],
-                "Target +20%": r["target_20"],
-                "Target +30%": r["target_30"],
-                "P/E": r.get("pe"),
-                "ROCE %": r.get("roce"),
-                "D/E": r.get("de"),
-                "1M %": r["ret_1m"],
-                "3M %": r["ret_3m"],
-                "RS vs Nifty %": r["rs_nifty"],
-                "Squeeze": r["sqz_display"],
-                "Tabs Matched": r["tabs_str"],
-                "Why Selected": r["reason"],
-            }
-            for r in disp
-        ]
-        st.download_button(
-            "📥 Export CSV",
-            pd.DataFrame(export_rows).to_csv(index=False).encode("utf-8"),
-            file_name="quality_confluence_picks.csv",
-            mime="text/csv",
-            key="qc_csv",
-        )
-    with e2:
-        st.download_button(
-            "📋 TradingView List (.txt)",
-            ",".join(f"NSE:{r['symbol']}" for r in disp).encode("utf-8"),
-            file_name="quality_confluence_picks_tv.txt",
-            mime="text/plain",
-            key="qc_tv_export",
-        )
+    _render_confluence_export_bar(quality_rows, disp, screener_cache, "quality_confluence", "qc")
 
     _render_confluence_table(disp, screener_cache, score_key="blended_score", score_label="Quality+Tech")

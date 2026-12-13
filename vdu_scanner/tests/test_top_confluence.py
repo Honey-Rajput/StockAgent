@@ -5,6 +5,7 @@ import pandas as pd
 
 from tabs.tab_top_confluence import (
     audit_symbol_screener,
+    build_confluence_export_df,
     build_confluence_reasoning,
     compute_confluence_candidates,
 )
@@ -139,3 +140,14 @@ def test_build_confluence_reasoning_mentions_wide_sl():
     txt = build_confluence_reasoning({"tab_count": 6, "risk_pct": 27.5, "sqz_display": "🟢 Fired"})
     assert "Strong 6-tab breadth" in txt
     assert "Wide -27.5% SL" in txt
+
+
+def test_build_confluence_export_df_includes_all_rows_and_screener_metrics():
+    rows = [
+        {"rank": 1, "conf_score": 82.4, "symbol": "AEGISVOPAK", "sector": "Energy", "cmp": 312.2, "day_change_pct": -0.45, "sl": 258.46, "risk_pct": 17.2, "target_20": 374.64, "target_30": 405.86, "ret_1m": 11.2, "ret_3m": 58.4, "off_1m_high": -2.0, "rs_nifty": 48.8, "sqz_display": "🟢 Fired", "burst_power": 4, "tab_count": 5, "tabs_str": "Atlas, VCP", "reason": "5-tab"},
+        {"rank": 2, "conf_score": 60.0, "symbol": "UNAUDITED", "sector": "IT", "cmp": 100.0, "day_change_pct": 1.0, "sl": 92.0, "risk_pct": 8.0, "target_20": 120.0, "target_30": 130.0, "ret_1m": 6.0, "ret_3m": 20.0, "off_1m_high": -1.0, "rs_nifty": 10.0, "sqz_display": "🔵 None", "burst_power": 1, "tab_count": 2, "tabs_str": "Atlas", "reason": "2-tab"},
+    ]
+    df = build_confluence_export_df(rows, {"AEGISVOPAK": {"ok": True, "score": 67, "verdict": "🟡 Good", "pe": 114.0, "roce": 7.6, "de": 0.93}})
+    assert len(df) == 2
+    assert df.loc[0, "Screener Score"] == 67
+    assert pd.isna(df.loc[1, "Screener Score"])
