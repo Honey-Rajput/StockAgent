@@ -72,15 +72,64 @@ def inject_premium_css():
             max-width: 100% !important;
             padding-bottom: 6px !important;
         }
-        /* Individual tabs – spaced out with padding */
-        [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"],
-        [role="tablist"] button[role="tab"] {
+        /* Individual tabs – high-contrast light text on dark background */
+        [data-testid="stTabs"] [data-baseweb="tab-list"] [role="tab"],
+        [role="tablist"] [role="tab"],
+        .stTabs [data-baseweb="tab"] {
             white-space: nowrap !important;
             flex-shrink: 0 !important;
-            padding: 6px 14px !important;
+            min-height: 38px !important;
+            height: auto !important;
+            padding: 7px 14px !important;
             margin: 2px 3px !important;
-            border-radius: 6px !important;
-            font-size: 0.82rem !important;
+            border-radius: 8px !important;
+            font-size: 0.84rem !important;
+            font-weight: 500 !important;
+            opacity: 1 !important;
+            color: #f1f5f9 !important;
+            background-color: rgba(30, 41, 59, 0.85) !important;
+            border: 1px solid rgba(148, 163, 184, 0.28) !important;
+            transition: all 0.2s ease !important;
+        }
+        [data-testid="stTabs"] [role="tab"] p,
+        [data-testid="stTabs"] [role="tab"] span,
+        [data-testid="stTabs"] [role="tab"] div,
+        [role="tablist"] [role="tab"] p,
+        [role="tablist"] [role="tab"] span,
+        [role="tablist"] [role="tab"] div,
+        .stTabs [data-baseweb="tab"] p,
+        .stTabs [data-baseweb="tab"] span,
+        .stTabs [data-baseweb="tab"] div,
+        [data-testid="stTabs"] [role="tab"] [data-testid="stMarkdownContainer"] p {
+            color: #f1f5f9 !important;
+            opacity: 1 !important;
+            font-weight: inherit !important;
+        }
+        [data-testid="stTabs"] [role="tab"]:hover,
+        [role="tablist"] [role="tab"]:hover,
+        .stTabs [data-baseweb="tab"]:hover {
+            color: #7dd3fc !important;
+            background-color: rgba(56, 189, 248, 0.18) !important;
+            border-color: rgba(56, 189, 248, 0.55) !important;
+        }
+        [data-testid="stTabs"] [role="tab"]:hover *,
+        [role="tablist"] [role="tab"]:hover *,
+        .stTabs [data-baseweb="tab"]:hover * {
+            color: #7dd3fc !important;
+        }
+        [data-testid="stTabs"] [role="tab"][aria-selected="true"],
+        [role="tablist"] [role="tab"][aria-selected="true"],
+        .stTabs [aria-selected="true"] {
+            color: #ffffff !important;
+            background: rgba(41, 182, 246, 0.28) !important;
+            border: 1px solid #38bdf8 !important;
+            border-bottom: 2px solid #38bdf8 !important;
+            font-weight: 600 !important;
+        }
+        [data-testid="stTabs"] [role="tab"][aria-selected="true"] *,
+        [role="tablist"] [role="tab"][aria-selected="true"] *,
+        .stTabs [aria-selected="true"] * {
+            color: #ffffff !important;
         }
         /* Hide only the left/right tab-bar scroll arrow buttons (never buttons/icons inside tab panels) */
         [data-testid="stTabs"] [data-baseweb="tab-list"] ~ button,
@@ -172,32 +221,6 @@ def inject_premium_css():
             gap: 8px 10px !important;
             background-color: transparent !important;
             height: auto !important;
-        }
-        
-        .stTabs [data-baseweb="tab"] {
-            min-height: 40px !important;
-            height: auto !important;
-            white-space: nowrap !important;
-            background-color: rgba(255, 255, 255, 0.02) !important;
-            border-radius: 8px !important;
-            border: 1px solid rgba(255, 255, 255, 0.03) !important;
-            color: #94a3b8 !important;
-            padding: 8px 16px !important;
-            font-weight: 500 !important;
-            transition: all 0.3s ease !important;
-        }
-        
-        .stTabs [data-baseweb="tab"]:hover {
-            background-color: rgba(41, 182, 246, 0.05) !important;
-            color: #29b6f6 !important;
-            border-color: rgba(41, 182, 246, 0.15) !important;
-        }
-        
-        .stTabs [aria-selected="true"] {
-            background: rgba(41, 182, 246, 0.12) !important;
-            border-color: rgba(41, 182, 246, 0.35) !important;
-            color: #29b6f6 !important;
-            font-weight: 600 !important;
         }
         
         /* Premium Buttons */
