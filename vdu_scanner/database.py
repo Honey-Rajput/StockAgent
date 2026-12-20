@@ -166,11 +166,35 @@ class PooledConnection:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
 
-def is_postgres_active() -> bool:
-    db_url = get_database_url()
-    return bool(db_url and (db_url.startswith("postgresql://") or db_url.startswith("postgres://")))
+_active_backend = "sqlite"
 
-def get_connection():
+def get_primary_db() -> str:
+    mode = os.getenv("PRIMARY_DB")
+    if not mode:
+        try:
+            import streamlit as st
+            if hasattr(st, "secrets"):
+                mode = st.secrets.get("PRIMARY_DB")
+        except Exception:
+            pass
+    mode = str(mode or "sqlite").strip().lower()
+    if mode in ("postgres", "postgresql", "pg", "neon"):
+        return "postgres"
+    return "sqlite"
+
+def _get_sqlite_connection():
+    global _conn
+    if _conn is None:
+        with _conn_lock:
+            if _conn is None:
+                conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                # enable WAL mode for better concurrency
+                conn.execute('pragma journal_mode=wal')
+                _conn = conn
+    return PooledConnection(_conn)
+
+def _get_postgres_connection():
     global _pg_cooldown_until
     db_url = get_database_url()
     if db_url and (db_url.startswith("postgresql://") or db_url.startswith("postgres://")) and time.time() >= _pg_cooldown_until:
@@ -197,16 +221,33 @@ def get_connection():
                 except Exception as e2:
                     _pg_cooldown_until = time.time() + 300.0
                     print(f"PostgreSQL connection error after retry: {e2}. Falling back to SQLite (5m cooldown).")
+    return None
 
-    global _conn
-    if _conn is None:
-        with _conn_lock:
-            if _conn is None:
-                _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-                _conn.row_factory = sqlite3.Row
-                # enable WAL mode for better concurrency
-                _conn.execute('pragma journal_mode=wal')
-    return PooledConnection(_conn)
+def is_postgres_active() -> bool:
+    return _active_backend == "postgres"
+
+def get_connection():
+    global _active_backend
+    if get_primary_db() == "postgres":
+        pg_conn = _get_postgres_connection()
+        if pg_conn is not None:
+            _active_backend = "postgres"
+            return pg_conn
+        _active_backend = "sqlite"
+        return _get_sqlite_connection()
+
+    # Default: local SQLite is primary, Neon PostgreSQL is secondary fallback
+    try:
+        conn = _get_sqlite_connection()
+        _active_backend = "sqlite"
+        return conn
+    except Exception as e:
+        print(f"SQLite connection error: {e}. Falling back to PostgreSQL.")
+        pg_conn = _get_postgres_connection()
+        if pg_conn is not None:
+            _active_backend = "postgres"
+            return pg_conn
+        raise
 
 
 # --- Table-name whitelist & validation (SQL injection prevention) ---
@@ -1093,7 +1134,7 @@ def _run_init_db_schema() -> bool:
     try:
         conn = get_connection()
         cur = conn.cursor()
-        is_pg = is_postgres_active()
+        is_pg = isinstance(conn, PostgresConnectionWrapper)
         if is_pg:
             # Fast sentinel check: if the newest tables/columns already exist, skip 100+ DDL round-trips
             try:
@@ -4572,7 +4613,7 @@ def get_pva_persistent_leaders(min_days: int = 2, limit: int = 40) -> list[dict]
         conn = get_connection()
         cur = conn.cursor()
         # PostgreSQL path
-        if is_postgres_active():
+        if isinstance(conn, PostgresConnectionWrapper):
             cur.execute(
                 """
                 SELECT
@@ -4655,7 +4696,7 @@ def get_pva_dip_candidates(min_streak_days: int = 3) -> list[dict]:
     try:
         conn = get_connection()
         cur = conn.cursor()
-        if is_postgres_active():
+        if isinstance(conn, PostgresConnectionWrapper):
             cur.execute(
                 """
                 WITH streakers AS (

@@ -25,6 +25,7 @@ jobs:
 
       - name: Run Automated Headless Scanner
         env:
+          PRIMARY_DB: postgres
           Database_URL: ${{ secrets.Database_URL }}
           EURI_API_KEY: ${{ secrets.EURI_API_KEY }}
           EURI_BASE_URL: ${{ secrets.EURI_BASE_URL }}
