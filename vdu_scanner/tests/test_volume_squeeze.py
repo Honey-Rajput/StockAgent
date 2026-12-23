@@ -4,11 +4,13 @@ from unittest.mock import patch
 import pandas as pd
 
 from tabs.tab_volume_squeeze import (
+    attach_delivery_metrics,
     compute_volume_ramp_metrics,
     scan_all_stocks_volume_and_squeeze,
     compute_tab_rank_score,
     rank_and_sort_rows,
 )
+from data_fetcher import parse_nse_delivery_csv
 
 
 def _make_df(closes: list[float], vols: list[float], ranges: list[float] | None = None) -> pd.DataFrame:
@@ -93,4 +95,30 @@ def test_rank_and_sort_rows_assigns_1_based_ranks_and_orders_correctly():
         assert [r["symbol"] for r in ranked] == ["STRONG", "WEAK"]
         assert [r["rank"] for r in ranked] == [1, 2]
         assert ranked[0]["rank_score"] > ranked[1]["rank_score"]
+
+
+def test_parse_nse_delivery_csv_and_attach_sort():
+    sample_csv = (
+        "SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER\n"
+        "RELIANCE, EQ, 22-Dec-2026, 2500, 2510, 2530, 2495, 2520, 2520, 2515, 1000000, 25000, 50000, 625000, 62.50\n"
+        "INFY, EQ, 22-Dec-2026, 1800, 1805, 1820, 1795, 1810, 1810, 1808, 500000, 9000, 30000, 220000, 44.00\n"
+        "RELIANCE, BE, 22-Dec-2026, 2500, 2500, 2500, 2500, 2500, 2500, 2500, 100, 2.5, 5, 100, 100.00\n"
+        "BROKEN, EQ, 22-Dec-2026, 100, 100, 100, 100, 100, 100, 100, 500, 0.5, 5, -, -\n"
+    )
+    parsed = parse_nse_delivery_csv(sample_csv)
+    assert set(parsed.keys()) == {"RELIANCE", "INFY"}
+    assert parsed["RELIANCE"] == {"deliv_pct": 62.5, "deliv_qty": 625000}
+    assert parsed["INFY"] == {"deliv_pct": 44.0, "deliv_qty": 220000}
+
+    base_rows = [
+        {"symbol": "INFY", "consec_vol_days": 3, "vol_vs_20": 1.8, "day_change_pct": 1.2},
+        {"symbol": "MISSING", "consec_vol_days": 4, "vol_vs_20": 2.5, "day_change_pct": 2.0},
+        {"symbol": "RELIANCE", "consec_vol_days": 3, "vol_vs_20": 1.5, "day_change_pct": 0.9},
+    ]
+    enriched = attach_delivery_metrics(base_rows, {"date": "2026-12-22", "data": parsed})
+    ranked = rank_and_sort_rows(enriched, tab_kind="volume", sort_by="Delivery % ↓")
+    assert [r["symbol"] for r in ranked] == ["RELIANCE", "INFY", "MISSING"]
+    assert ranked[0]["delivery_pct"] == 62.5
+    assert ranked[2]["delivery_pct"] is None
+    assert ranked[0]["delivery_date"] == "2026-12-22"
 

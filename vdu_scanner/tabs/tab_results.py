@@ -104,7 +104,7 @@ def _run_quick_live_vdu_scan() -> list[dict]:
     st.session_state["scan_results_date"] = today_str
     st.session_state["fresh_scan_executed"] = True
     st.session_state.last_scanned = f"{today_str} (Quick Live VDU)"
-    save_scan_snapshot(st.session_state)
+    save_scan_snapshot(st.session_state, publish_remote=True, scan_source="Quick Live VDU")
     return hits
 
 

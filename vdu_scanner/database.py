@@ -4831,3 +4831,121 @@ def get_latest_breadth_clusters(limit: int = 2) -> list[dict]:
             except Exception:
                 pass
 
+
+# --- Cross-user / cross-system shared full-scanner snapshot (1-row table) ---
+
+def _ensure_shared_snapshot_table(cur) -> None:
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS shared_scan_snapshot (
+            id INT PRIMARY KEY,
+            scan_date TEXT,
+            total_scanned INT,
+            updated_at DOUBLE PRECISION,
+            payload TEXT
+        );
+        """
+    )
+
+
+def _get_shared_snapshot_conn():
+    """Always prefer Neon PostgreSQL when configured so all machines share one latest snapshot."""
+    pg_conn = _get_postgres_connection()
+    if pg_conn is not None:
+        return pg_conn
+    return None
+
+
+def save_shared_scan_snapshot(scan_date: str, total_scanned: int, updated_at: float, payload_json: str) -> bool:
+    """Publish the latest full-scanner JSON snapshot to the shared cloud DB (1-row UPSERT)."""
+    conn = None
+    try:
+        conn = _get_shared_snapshot_conn()
+        if conn is None:
+            return False
+        cur = conn.cursor()
+        _ensure_shared_snapshot_table(cur)
+        cur.execute(
+            """
+            INSERT INTO shared_scan_snapshot (id, scan_date, total_scanned, updated_at, payload)
+            VALUES (1, ?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET
+                scan_date = EXCLUDED.scan_date,
+                total_scanned = EXCLUDED.total_scanned,
+                updated_at = EXCLUDED.updated_at,
+                payload = EXCLUDED.payload;
+            """,
+            (str(scan_date or ""), int(total_scanned or 0), float(updated_at), payload_json),
+        )
+        conn.commit()
+        cur.close()
+        return True
+    except Exception as e:
+        print(f"Shared snapshot publish skipped: {e}")
+        return False
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def get_shared_scan_snapshot_meta() -> dict | None:
+    """Lightweight metadata check (`scan_date`, `total_scanned`, `updated_at`) without downloading payload."""
+    conn = None
+    try:
+        conn = _get_shared_snapshot_conn()
+        if conn is None:
+            return None
+        cur = conn.cursor()
+        cur.execute("SELECT scan_date, total_scanned, updated_at FROM shared_scan_snapshot WHERE id = 1;")
+        row = cur.fetchone()
+        cur.close()
+        if not row:
+            return None
+        return {
+            "scan_date": str((row[0] if isinstance(row, (list, tuple)) else row["scan_date"]) or ""),
+            "total_scanned": int((row[1] if isinstance(row, (list, tuple)) else row["total_scanned"]) or 0),
+            "updated_at": float((row[2] if isinstance(row, (list, tuple)) else row["updated_at"]) or 0.0),
+        }
+    except Exception:
+        return None
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def get_shared_scan_snapshot() -> dict | None:
+    """Download the full shared snapshot row from Neon PostgreSQL if available."""
+    conn = None
+    try:
+        conn = _get_shared_snapshot_conn()
+        if conn is None:
+            return None
+        cur = conn.cursor()
+        cur.execute("SELECT scan_date, total_scanned, updated_at, payload FROM shared_scan_snapshot WHERE id = 1;")
+        row = cur.fetchone()
+        cur.close()
+        if not row:
+            return None
+        return {
+            "scan_date": str((row[0] if isinstance(row, (list, tuple)) else row["scan_date"]) or ""),
+            "total_scanned": int((row[1] if isinstance(row, (list, tuple)) else row["total_scanned"]) or 0),
+            "updated_at": float((row[2] if isinstance(row, (list, tuple)) else row["updated_at"]) or 0.0),
+            "payload": str((row[3] if isinstance(row, (list, tuple)) else row["payload"]) or ""),
+        }
+    except Exception as e:
+        print(f"Shared snapshot fetch skipped: {e}")
+        return None
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+

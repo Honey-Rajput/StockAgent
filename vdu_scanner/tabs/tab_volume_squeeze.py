@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from data_fetcher import get_top1500_nse_symbols, fetch_sector_map
+from data_fetcher import get_top1500_nse_symbols, fetch_sector_map, fetch_nse_delivery_data
 from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
 from nitin_indicators import compute_all_nitin_metrics, format_nitin_cells_html
 from utils import get_day_change_badge_html
@@ -213,6 +213,15 @@ def rank_and_sort_rows(rows: list[dict], tab_kind: str, sort_by: str) -> list[di
 
     if sort_by == "Vol / 20d Avg ↓":
         scored.sort(key=lambda x: (x["vol_vs_20"], x["rank_score"]), reverse=True)
+    elif sort_by == "Delivery % ↓":
+        scored.sort(
+            key=lambda x: (
+                float(x["delivery_pct"]) if x.get("delivery_pct") is not None else -1.0,
+                x["vol_vs_20"],
+                x["rank_score"],
+            ),
+            reverse=True,
+        )
     elif sort_by == "Consec Days ↓":
         scored.sort(key=lambda x: (x["consec_vol_days"], x["vol_vs_20"], x["rank_score"]), reverse=True)
     elif sort_by == "Consec Vol Days ↓":
@@ -253,13 +262,50 @@ def rank_and_sort_rows(rows: list[dict], tab_kind: str, sort_by: str) -> list[di
 # ---------------------------------------------------------------------------
 
 _SHARED_CACHE_KEY = "_all_universe_vol_sqz_rows"
+_SHARED_DELIV_DATE_KEY = "_all_universe_deliv_date"
+
+
+def attach_delivery_metrics(rows: list[dict], delivery_bundle: dict | None) -> list[dict]:
+    """Attach official NSE `delivery_pct` and `delivery_qty` to each row dict (non-destructive)."""
+    bundle = delivery_bundle or {}
+    dmap = bundle.get("data") or {}
+    ddate = str(bundle.get("date") or "")
+    out: list[dict] = []
+    for r in rows:
+        info = dmap.get(str(r.get("symbol", "")).strip().upper())
+        if info:
+            out.append({
+                **r,
+                "delivery_pct": float(info["deliv_pct"]),
+                "delivery_qty": int(info.get("deliv_qty", 0)),
+                "delivery_date": ddate,
+            })
+        else:
+            out.append({
+                **r,
+                "delivery_pct": r.get("delivery_pct"),
+                "delivery_qty": r.get("delivery_qty"),
+                "delivery_date": ddate or r.get("delivery_date", ""),
+            })
+    return out
 
 
 def _get_universe_rows(refresh_clicked: bool = False) -> list[dict]:
     """Return cached full-universe scan rows, computing once per session or on refresh."""
+    if refresh_clicked:
+        try:
+            fetch_nse_delivery_data.clear()
+        except Exception:
+            pass
     if refresh_clicked or _SHARED_CACHE_KEY not in st.session_state:
         with st.spinner("Syncing latest prices & scanning all NSE Top-1000/1500 stocks..."):
-            st.session_state[_SHARED_CACHE_KEY] = scan_all_stocks_volume_and_squeeze(force_sync=refresh_clicked)
+            base_rows = scan_all_stocks_volume_and_squeeze(force_sync=refresh_clicked)
+            try:
+                deliv_bundle = fetch_nse_delivery_data()
+            except Exception:
+                deliv_bundle = {"date": "", "data": {}}
+            st.session_state[_SHARED_CACHE_KEY] = attach_delivery_metrics(base_rows, deliv_bundle)
+            st.session_state[_SHARED_DELIV_DATE_KEY] = str(deliv_bundle.get("date") or "")
     return st.session_state.get(_SHARED_CACHE_KEY, [])
 
 
@@ -314,12 +360,20 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
         vr_col = "#00e676" if vr20 >= 2.0 else ("#38bdf8" if vr20 >= 1.3 else "#cbd5e1")
 
         if mode == "volume":
+            deliv_val = r.get("delivery_pct")
+            if deliv_val is not None:
+                d_f = float(deliv_val)
+                d_col = "#00e676" if d_f >= 60.0 else ("#38bdf8" if d_f >= 40.0 else "#94a3b8")
+                deliv_cell = f'<td style="padding:8px;text-align:center;font-weight:800;color:{d_col};">{d_f:.1f}%</td>'
+            else:
+                deliv_cell = '<td style="padding:8px;text-align:center;color:#64748b;">—</td>'
             mid_cells = (
                 f'<td style="padding:8px;text-align:center;font-weight:800;color:{consec_col};">{consec}d ↑</td>'
                 f'<td style="padding:8px;text-align:right;color:#e2e8f0;font-weight:600;">{_fmt_vol(r["curr_vol"])}</td>'
                 f'<td style="padding:8px;text-align:right;color:#94a3b8;">{_fmt_vol(r["avg_vol_20"])}</td>'
                 f'<td style="padding:8px;text-align:center;font-weight:800;color:{vr_col};">{vr20:.2f}x</td>'
                 f'<td style="padding:8px;text-align:center;color:#94a3b8;">{r["vol_vs_50"]:.2f}x</td>'
+                f'{deliv_cell}'
                 f'<td style="padding:8px;font-size:0.74rem;color:#cbd5e1;white-space:nowrap;">{r["vol_trail"]}</td>'
             )
         else:
@@ -359,6 +413,7 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
             '<th style="padding:10px 8px;text-align:right;">20d Avg Vol</th>'
             '<th style="padding:10px 8px;text-align:center;color:#38bdf8;">Vol / 20d Avg</th>'
             '<th style="padding:10px 8px;text-align:center;">Vol / 50d Avg</th>'
+            '<th style="padding:10px 8px;text-align:center;color:#fbbf24;">Delivery %</th>'
             '<th style="padding:10px 8px;text-align:left;">Day-by-Day Vol Progression</th>'
         )
     else:
@@ -438,15 +493,17 @@ def render_increasing_volume() -> None:
     with c4:
         max_price = st.number_input("Max Price (₹, 0=All):", min_value=0, value=0, step=100, key="vr_max_price")
     with c5:
-        sort_by = st.selectbox("Rank / Sort By:", ["🏆 Rank Score ↓", "Consec Days ↓", "Vol / 20d Avg ↓", "Day Chg % ↓", "Burst ↓"], key="vr_sort")
+        sort_by = st.selectbox("Rank / Sort By:", ["🏆 Rank Score ↓", "Delivery % ↓", "Consec Days ↓", "Vol / 20d Avg ↓", "Day Chg % ↓", "Burst ↓"], key="vr_sort")
     with c6:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         refresh = st.button("🔄 Refresh", key="vr_refresh_btn", use_container_width=True)
 
-    f_col1, f_col2 = st.columns([2.5, 1.5])
+    f_col1, f_col2, f_col3 = st.columns([2.2, 1.3, 1.2])
     with f_col1:
         search_q = st.text_input("🔍 Search Symbol / Sector:", "", placeholder="e.g. BEL, PHARMA...", key="vr_search").strip().upper()
     with f_col2:
+        min_deliv = st.number_input("Min Delivery % (0=All):", min_value=0.0, max_value=100.0, value=0.0, step=5.0, key="vr_min_deliv")
+    with f_col3:
         top_n = st.selectbox("Show Rows:", [50, 100, 250, 500], index=1, key="vr_topn")
 
     all_rows = _get_universe_rows(refresh)
@@ -458,17 +515,28 @@ def render_increasing_volume() -> None:
         matched = [r for r in matched if r["day_change_pct"] > 0]
     elif price_mode == "Strong Up (≥ +2%)":
         matched = [r for r in matched if r["day_change_pct"] >= 2.0]
+    if min_deliv > 0:
+        matched = [r for r in matched if r.get("delivery_pct") is not None and float(r["delivery_pct"]) >= float(min_deliv)]
 
     matched = rank_and_sort_rows(matched, tab_kind="volume", sort_by=sort_by)
 
-    k1, k2, k3, k4 = st.columns(4)
+    deliv_date = str(st.session_state.get(_SHARED_DELIV_DATE_KEY) or "")
+    has_deliv = sum(1 for r in matched if r.get("delivery_pct") is not None)
+    high_deliv = sum(1 for r in matched if r.get("delivery_pct") is not None and float(r["delivery_pct"]) >= 50.0)
+
+    k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Stocks Found", len(matched), f"of {len(all_rows)} scanned")
     k2.metric("4+ Day Vol Streak", sum(1 for r in matched if r["consec_vol_days"] >= 4))
     k3.metric("Vol ≥ 2x Avg", sum(1 for r in matched if r["vol_vs_20"] >= 2.0))
-    k4.metric("Pocket Pivots Today", sum(1 for r in matched if r.get("is_pocket_pivot")))
+    k4.metric("Delivery ≥ 50%", high_deliv if has_deliv else "—")
+    k5.metric("Pocket Pivots Today", sum(1 for r in matched if r.get("is_pocket_pivot")))
 
     disp = matched[:top_n]
-    st.caption(f"Showing **{len(disp)}** of **{len(matched)}** stocks with ≥ {min_consec} consecutive rising volume days and Vol ≥ {min_ratio:.1f}x 20d avg.")
+    deliv_note = f" | NSE Delivery % date: **{deliv_date}**" if deliv_date else " | NSE Delivery % unavailable (network/NSE block)"
+    st.caption(
+        f"Showing **{len(disp)}** of **{len(matched)}** stocks with ≥ {min_consec} consecutive rising volume days "
+        f"and Vol ≥ {min_ratio:.1f}x 20d avg{deliv_note}."
+    )
     if not disp:
         st.info("No stocks matched. Try lowering Min Consec Days to 2 or Min Vol / 20d Avg to 1.0.")
         return

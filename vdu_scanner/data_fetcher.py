@@ -797,3 +797,93 @@ def get_market_cap_cr(symbol: str) -> float:
         return round(mc / 1e7, 1)  # Convert Rupees → Crores (1 Crore = 10,000,000)
     except Exception:
         return 0.0
+
+
+def parse_nse_delivery_csv(csv_text: str) -> dict[str, dict]:
+    """
+    Parse official NSE `sec_bhavdata_full_DDMMYYYY.csv` text into a dict mapping
+    EQ-series symbols to `{"deliv_pct": float, "deliv_qty": int}`.
+    """
+    if not csv_text or not csv_text.strip():
+        return {}
+    try:
+        df = pd.read_csv(io.StringIO(csv_text))
+        df.columns = df.columns.astype(str).str.strip().str.upper()
+        if "SYMBOL" not in df.columns or "DELIV_PER" not in df.columns:
+            return {}
+
+        if "SERIES" in df.columns:
+            series_clean = df["SERIES"].astype(str).str.strip().str.upper()
+            df = df[series_clean == "EQ"]
+
+        df = df.copy()
+        df["SYMBOL"] = df["SYMBOL"].astype(str).str.strip().str.upper()
+        df["DELIV_PER_NUM"] = pd.to_numeric(
+            df["DELIV_PER"].astype(str).str.strip(), errors="coerce"
+        )
+        if "DELIV_QTY" in df.columns:
+            df["DELIV_QTY_NUM"] = pd.to_numeric(
+                df["DELIV_QTY"].astype(str).str.strip(), errors="coerce"
+            ).fillna(0)
+        else:
+            df["DELIV_QTY_NUM"] = 0
+
+        out: dict[str, dict] = {}
+        for _, row in df.dropna(subset=["DELIV_PER_NUM"]).iterrows():
+            sym = row["SYMBOL"]
+            if not sym or sym == "NAN":
+                continue
+            out[sym] = {
+                "deliv_pct": round(float(row["DELIV_PER_NUM"]), 2),
+                "deliv_qty": int(row["DELIV_QTY_NUM"]),
+            }
+        return out
+    except Exception as exc:
+        logger.warning("Failed to parse NSE delivery CSV: %s", exc)
+        return {}
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_nse_delivery_data(max_lookback_days: int = 7) -> dict:
+    """
+    Fetch the latest available official NSE daily delivery percentage bhavcopy
+    (`sec_bhavdata_full_DDMMYYYY.csv`). Returns `{"date": "YYYY-MM-DD", "data": {sym: ...}}`.
+    Fails gracefully with empty dict if NSE archives are unreachable or blocked.
+    """
+    from datetime import datetime, timedelta
+    import pytz
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/csv,text/plain,*/*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.nseindia.com/",
+    }
+    base_urls = (
+        "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d}.csv",
+        "https://archives.nseindia.com/products/content/sec_bhavdata_full_{d}.csv",
+    )
+    now_ist = datetime.now(pytz.timezone("Asia/Kolkata"))
+    session = requests.Session()
+    for offset in range(max_lookback_days + 1):
+        cand = now_ist - timedelta(days=offset)
+        if cand.weekday() >= 5:
+            continue
+        date_tag = cand.strftime("%d%m%Y")
+        date_iso = cand.strftime("%Y-%m-%d")
+        for url_tmpl in base_urls:
+            try:
+                resp = session.get(url_tmpl.format(d=date_tag), headers=headers, timeout=6)
+                if resp.status_code == 200 and "DELIV_PER" in resp.text[:400].upper():
+                    parsed = parse_nse_delivery_csv(resp.text)
+                    if len(parsed) >= 100:
+                        logger.info("Loaded NSE delivery data for %s (%d symbols).", date_iso, len(parsed))
+                        return {"date": date_iso, "data": parsed}
+            except Exception as exc:
+                logger.debug("NSE delivery fetch failed for %s: %s", date_iso, exc)
+                continue
+    return {"date": "", "data": {}}
+

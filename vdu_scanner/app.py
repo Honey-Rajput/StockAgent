@@ -1301,6 +1301,19 @@ if not st.session_state.get('db_cache_checked', False):
     except Exception as _snap_err:
         print(f"Snapshot hydration error (non-fatal): {_snap_err}")
 
+# --- Live Cross-User / Cross-System Full Scanner Sync ---
+# Checks local snapshot mtime on every rerun (0ms) and Neon 1-row metadata every 30s
+# so if ANY user/machine runs the Full Scanner, all other open users see the new results.
+try:
+    from scan_snapshot import sync_session_with_latest_scan
+    _sync_info = sync_session_with_latest_scan(st.session_state)
+    if _sync_info:
+        _s_dt = _sync_info.get("saved_at") or _sync_info.get("scan_date") or "latest"
+        _s_tot = _sync_info.get("total_scanned") or 0
+        st.toast(f"🔄 Updated with latest shared scan ({_s_dt} · {_s_tot} stocks)", icon="📡")
+except Exception as _sync_err:
+    print(f"Shared scan sync warning (non-fatal): {_sync_err}")
+
 st.sidebar.markdown('### ⚡ Performance Settings')
 enable_background_scans = st.sidebar.checkbox("Enable Auto-Background Scans", value=False, help="Disabled by default on Streamlit Cloud for fast, snappy performance. Enable only if you want automatic live background scans.")
 
@@ -1545,7 +1558,7 @@ if col1.button("💾 Save Results", help="Force save all current results to the 
         if st.session_state.get('vpa_squeeze_monthly_results'): database.save_vpa_squeeze_monthly_only(today_str, st.session_state['vpa_squeeze_monthly_results'])
         try:
             from scan_snapshot import save_scan_snapshot
-            save_scan_snapshot(st.session_state)
+            save_scan_snapshot(st.session_state, publish_remote=True, scan_source="Manual Save")
         except Exception as _ss_err:
             print(f"Snapshot save error (non-fatal): {_ss_err}")
         
@@ -2401,7 +2414,7 @@ if run_full or run_sma:
 
             try:
                 from scan_snapshot import save_scan_snapshot
-                save_scan_snapshot(st.session_state)
+                save_scan_snapshot(st.session_state, publish_remote=True, scan_source="Full Scanner")
             except Exception as _snap_save_err:
                 print(f"Snapshot save warning: {_snap_save_err}")
             

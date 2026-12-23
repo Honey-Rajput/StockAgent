@@ -10,6 +10,7 @@ from scan_snapshot import (
     hydrate_session_from_snapshot,
     load_scan_snapshot,
     save_scan_snapshot,
+    sync_session_with_latest_scan,
 )
 
 
@@ -91,3 +92,45 @@ def test_get_market_condition_does_not_cache_unknown_failure():
         assert res2["status"] == "Bullish"
         assert res2["cmp"] > 24000.0
         assert data_fetcher._MARKET_HEALTH_CACHE is not None
+
+
+def test_sync_session_with_latest_scan_local_and_cloud(tmp_path):
+    import json
+
+    snap_file = tmp_path / "shared_snap.json"
+    user_a = {
+        "scan_results_date": "2026-12-23",
+        "total_scanned": 1450,
+        "scan_results": [{"symbol": "HAL", "cmp": 4200.0}],
+    }
+    assert save_scan_snapshot(user_a, path=str(snap_file), scan_source="Full Scanner") is True
+
+    # User B on the same machine/server picks up User A's scan immediately
+    user_b = {"scan_results": [{"symbol": "OLD"}], "_synced_scan_ts": 0.0}
+    info_local = sync_session_with_latest_scan(user_b, path=str(snap_file), check_remote=False)
+    assert info_local is not None
+    assert user_b["scan_results"] == [{"symbol": "HAL", "cmp": 4200.0}]
+    assert user_b["total_scanned"] == 1450
+    assert user_b["scan_results_date"] == "2026-12-23"
+
+    # Calling again with no newer snapshot does nothing
+    assert sync_session_with_latest_scan(user_b, path=str(snap_file), check_remote=False) is None
+
+    # User C on a different machine picks up a newer cloud snapshot via Neon 1-row table
+    future_ts = user_b["_synced_scan_ts"] + 60.0
+    remote_payload = {
+        "scan_results_date": "2026-12-24",
+        "total_scanned": 1490,
+        "saved_at_ts": future_ts,
+        "saved_at": "2026-12-24 03:45:00 PM",
+        "scan_source": "Full Scanner",
+        "scan_results": [{"symbol": "BEL", "cmp": 330.0}],
+    }
+    with patch("database.get_shared_scan_snapshot_meta", return_value={"scan_date": "2026-12-24", "total_scanned": 1490, "updated_at": future_ts}), \
+         patch("database.get_shared_scan_snapshot", return_value={"payload": json.dumps(remote_payload), "updated_at": future_ts}):
+        info_cloud = sync_session_with_latest_scan(user_b, path=str(snap_file), check_remote=True, remote_check_interval_sec=0.0)
+        assert info_cloud is not None
+        assert info_cloud["origin"] == "Cloud Sync"
+        assert user_b["scan_results"] == [{"symbol": "BEL", "cmp": 330.0}]
+        assert user_b["total_scanned"] == 1490
+        assert user_b["_synced_scan_ts"] == future_ts
