@@ -848,6 +848,7 @@ def fetch_nse_delivery_data(max_lookback_days: int = 7) -> dict:
     """
     Fetch the latest available official NSE daily delivery percentage bhavcopy
     (`sec_bhavdata_full_DDMMYYYY.csv`). Returns `{"date": "YYYY-MM-DD", "data": {sym: ...}}`.
+    Tries `requests` first, then `curl_cffi` (Chrome TLS impersonation) for cloud resilience.
     Fails gracefully with empty dict if NSE archives are unreachable or blocked.
     """
     from datetime import datetime, timedelta
@@ -868,6 +869,23 @@ def fetch_nse_delivery_data(max_lookback_days: int = 7) -> dict:
     )
     now_ist = datetime.now(pytz.timezone("Asia/Kolkata"))
     session = requests.Session()
+
+    def _fetch_text(url: str) -> str:
+        try:
+            resp = session.get(url, headers=headers, timeout=6)
+            if resp.status_code == 200 and "DELIV_PER" in resp.text[:400].upper():
+                return resp.text
+        except Exception as exc:
+            logger.debug("requests delivery fetch failed for %s: %s", url, exc)
+        try:
+            from curl_cffi import requests as cffi_requests
+            resp2 = cffi_requests.get(url, headers=headers, impersonate="chrome120", timeout=8)
+            if resp2.status_code == 200 and "DELIV_PER" in resp2.text[:400].upper():
+                return resp2.text
+        except Exception as exc2:
+            logger.debug("curl_cffi delivery fetch failed for %s: %s", url, exc2)
+        return ""
+
     for offset in range(max_lookback_days + 1):
         cand = now_ist - timedelta(days=offset)
         if cand.weekday() >= 5:
@@ -875,15 +893,11 @@ def fetch_nse_delivery_data(max_lookback_days: int = 7) -> dict:
         date_tag = cand.strftime("%d%m%Y")
         date_iso = cand.strftime("%Y-%m-%d")
         for url_tmpl in base_urls:
-            try:
-                resp = session.get(url_tmpl.format(d=date_tag), headers=headers, timeout=6)
-                if resp.status_code == 200 and "DELIV_PER" in resp.text[:400].upper():
-                    parsed = parse_nse_delivery_csv(resp.text)
-                    if len(parsed) >= 100:
-                        logger.info("Loaded NSE delivery data for %s (%d symbols).", date_iso, len(parsed))
-                        return {"date": date_iso, "data": parsed}
-            except Exception as exc:
-                logger.debug("NSE delivery fetch failed for %s: %s", date_iso, exc)
-                continue
+            txt = _fetch_text(url_tmpl.format(d=date_tag))
+            if txt:
+                parsed = parse_nse_delivery_csv(txt)
+                if len(parsed) >= 100:
+                    logger.info("Loaded NSE delivery data for %s (%d symbols).", date_iso, len(parsed))
+                    return {"date": date_iso, "data": parsed}
     return {"date": "", "data": {}}
 

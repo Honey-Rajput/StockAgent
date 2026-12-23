@@ -306,6 +306,17 @@ def _get_universe_rows(refresh_clicked: bool = False) -> list[dict]:
                 deliv_bundle = {"date": "", "data": {}}
             st.session_state[_SHARED_CACHE_KEY] = attach_delivery_metrics(base_rows, deliv_bundle)
             st.session_state[_SHARED_DELIV_DATE_KEY] = str(deliv_bundle.get("date") or "")
+    else:
+        # Auto-enrich cached session rows if delivery % wasn't loaded yet
+        cached = st.session_state.get(_SHARED_CACHE_KEY, [])
+        if cached and not any(r.get("delivery_pct") is not None for r in cached[:20]):
+            try:
+                deliv_bundle = fetch_nse_delivery_data()
+                if deliv_bundle.get("data"):
+                    st.session_state[_SHARED_CACHE_KEY] = attach_delivery_metrics(cached, deliv_bundle)
+                    st.session_state[_SHARED_DELIV_DATE_KEY] = str(deliv_bundle.get("date") or "")
+            except Exception:
+                pass
     return st.session_state.get(_SHARED_CACHE_KEY, [])
 
 
