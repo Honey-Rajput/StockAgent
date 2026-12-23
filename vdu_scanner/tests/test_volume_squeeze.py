@@ -6,6 +6,7 @@ import pandas as pd
 from tabs.tab_volume_squeeze import (
     attach_delivery_metrics,
     compute_volume_ramp_metrics,
+    format_delivery_trail,
     scan_all_stocks_volume_and_squeeze,
     compute_tab_rank_score,
     rank_and_sort_rows,
@@ -121,4 +122,37 @@ def test_parse_nse_delivery_csv_and_attach_sort():
     assert ranked[0]["delivery_pct"] == 62.5
     assert ranked[2]["delivery_pct"] is None
     assert ranked[0]["delivery_date"] == "2026-12-22"
+
+    trail_up, rising_up = format_delivery_trail([
+        {"date": "2026-12-20", "deliv_pct": 41.2},
+        {"date": "2026-12-21", "deliv_pct": 48.5},
+        {"date": "2026-12-22", "deliv_pct": 62.5},
+    ])
+    assert trail_up == "41.2% → 48.5% → 62.5%"
+    assert rising_up is True
+
+    trail_mix, rising_mix = format_delivery_trail([
+        {"date": "2026-12-20", "deliv_pct": 55.0},
+        {"date": "2026-12-21", "deliv_pct": 40.0},
+        {"date": "2026-12-22", "deliv_pct": 44.0},
+    ])
+    assert trail_mix == "55.0% → 40.0% → 44.0%"
+    assert rising_mix is False
+
+    bundle_3d = {
+        "date": "2026-12-22",
+        "dates": ["2026-12-20", "2026-12-21", "2026-12-22"],
+        "data": parsed,
+        "history": {
+            "RELIANCE": [
+                {"date": "2026-12-20", "deliv_pct": 41.2, "deliv_qty": 100},
+                {"date": "2026-12-21", "deliv_pct": 48.5, "deliv_qty": 200},
+                {"date": "2026-12-22", "deliv_pct": 62.5, "deliv_qty": 625000},
+            ]
+        },
+    }
+    enriched_3d = attach_delivery_metrics(base_rows, bundle_3d)
+    rel = next(r for r in enriched_3d if r["symbol"] == "RELIANCE")
+    assert rel["delivery_trail"] == "41.2% → 48.5% → 62.5%"
+    assert rel["delivery_rising_3d"] is True
 

@@ -843,13 +843,35 @@ def parse_nse_delivery_csv(csv_text: str) -> dict[str, dict]:
         return {}
 
 
+def _fetch_nse_bhavcopy_text(url: str, session: requests.Session, headers: dict) -> str:
+    """Fetch NSE bhavdata CSV text via `requests`, falling back to `curl_cffi` TLS impersonation."""
+    try:
+        resp = session.get(url, headers=headers, timeout=6)
+        if resp.status_code == 200 and "DELIV_PER" in resp.text[:400].upper():
+            return resp.text
+    except Exception as exc:
+        logger.debug("requests delivery fetch failed for %s: %s", url, exc)
+    try:
+        from curl_cffi import requests as cffi_requests
+        resp2 = cffi_requests.get(url, headers=headers, impersonate="chrome120", timeout=8)
+        if resp2.status_code == 200 and "DELIV_PER" in resp2.text[:400].upper():
+            return resp2.text
+    except Exception as exc2:
+        logger.debug("curl_cffi delivery fetch failed for %s: %s", url, exc2)
+    return ""
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_nse_delivery_data(max_lookback_days: int = 7) -> dict:
+def fetch_nse_delivery_history(days: int = 3, max_lookback_days: int = 12) -> dict:
     """
-    Fetch the latest available official NSE daily delivery percentage bhavcopy
-    (`sec_bhavdata_full_DDMMYYYY.csv`). Returns `{"date": "YYYY-MM-DD", "data": {sym: ...}}`.
-    Tries `requests` first, then `curl_cffi` (Chrome TLS impersonation) for cloud resilience.
-    Fails gracefully with empty dict if NSE archives are unreachable or blocked.
+    Fetch the latest `days` trading days of official NSE daily delivery % bhavcopy
+    (`sec_bhavdata_full_DDMMYYYY.csv`). Returns:
+      {
+        "date": "YYYY-MM-DD",          # latest available trading day
+        "dates": ["d1", "d2", "d3"],   # chronological oldest -> newest
+        "data": {SYM: {"deliv_pct": ..., "deliv_qty": ...}},  # latest day
+        "history": {SYM: [{"date": ..., "deliv_pct": ..., "deliv_qty": ...}, ...]},
+      }
     """
     from datetime import datetime, timedelta
     import pytz
@@ -869,35 +891,52 @@ def fetch_nse_delivery_data(max_lookback_days: int = 7) -> dict:
     )
     now_ist = datetime.now(pytz.timezone("Asia/Kolkata"))
     session = requests.Session()
-
-    def _fetch_text(url: str) -> str:
-        try:
-            resp = session.get(url, headers=headers, timeout=6)
-            if resp.status_code == 200 and "DELIV_PER" in resp.text[:400].upper():
-                return resp.text
-        except Exception as exc:
-            logger.debug("requests delivery fetch failed for %s: %s", url, exc)
-        try:
-            from curl_cffi import requests as cffi_requests
-            resp2 = cffi_requests.get(url, headers=headers, impersonate="chrome120", timeout=8)
-            if resp2.status_code == 200 and "DELIV_PER" in resp2.text[:400].upper():
-                return resp2.text
-        except Exception as exc2:
-            logger.debug("curl_cffi delivery fetch failed for %s: %s", url, exc2)
-        return ""
+    collected: list[tuple[str, dict[str, dict]]] = []
 
     for offset in range(max_lookback_days + 1):
+        if len(collected) >= days:
+            break
         cand = now_ist - timedelta(days=offset)
         if cand.weekday() >= 5:
             continue
         date_tag = cand.strftime("%d%m%Y")
         date_iso = cand.strftime("%Y-%m-%d")
         for url_tmpl in base_urls:
-            txt = _fetch_text(url_tmpl.format(d=date_tag))
+            txt = _fetch_nse_bhavcopy_text(url_tmpl.format(d=date_tag), session, headers)
             if txt:
                 parsed = parse_nse_delivery_csv(txt)
                 if len(parsed) >= 100:
+                    collected.append((date_iso, parsed))
                     logger.info("Loaded NSE delivery data for %s (%d symbols).", date_iso, len(parsed))
-                    return {"date": date_iso, "data": parsed}
-    return {"date": "", "data": {}}
+                    break
+
+    if not collected:
+        return {"date": "", "dates": [], "data": {}, "history": {}}
+
+    # Reverse to chronological order (oldest -> newest)
+    collected.reverse()
+    dates = [d for d, _ in collected]
+    latest_date, latest_data = collected[-1]
+    history: dict[str, list[dict]] = {}
+    for d_iso, day_map in collected:
+        for sym, info in day_map.items():
+            history.setdefault(sym, []).append({
+                "date": d_iso,
+                "deliv_pct": float(info["deliv_pct"]),
+                "deliv_qty": int(info.get("deliv_qty", 0)),
+            })
+
+    return {
+        "date": latest_date,
+        "dates": dates,
+        "data": latest_data,
+        "history": history,
+    }
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_nse_delivery_data(max_lookback_days: int = 7) -> dict:
+    """Fetch the latest single trading day of official NSE daily delivery % bhavcopy."""
+    res = fetch_nse_delivery_history(days=1, max_lookback_days=max_lookback_days)
+    return {"date": res.get("date", ""), "data": res.get("data", {})}
 

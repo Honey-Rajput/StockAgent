@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from data_fetcher import get_top1500_nse_symbols, fetch_sector_map, fetch_nse_delivery_data
+from data_fetcher import get_top1500_nse_symbols, fetch_sector_map, fetch_nse_delivery_history
 from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
 from nitin_indicators import compute_all_nitin_metrics, format_nitin_cells_html
 from utils import get_day_change_badge_html
@@ -263,22 +263,48 @@ def rank_and_sort_rows(rows: list[dict], tab_kind: str, sort_by: str) -> list[di
 
 _SHARED_CACHE_KEY = "_all_universe_vol_sqz_rows"
 _SHARED_DELIV_DATE_KEY = "_all_universe_deliv_date"
+_SHARED_DELIV_DATES_KEY = "_all_universe_deliv_dates"
+
+
+def format_delivery_trail(entries: list[dict] | None) -> tuple[str, bool]:
+    """
+    Format chronological delivery history entries into an arrow trail string
+    (e.g. `42.1% → 48.5% → 57.2%`) and return `(trail, is_rising_3d)`.
+    """
+    if not entries:
+        return ("", False)
+    vals = [float(e["deliv_pct"]) for e in entries if e.get("deliv_pct") is not None]
+    if not vals:
+        return ("", False)
+    tail = vals[-3:]
+    trail = " → ".join(f"{v:.1f}%" for v in tail)
+    is_rising_3d = len(tail) >= 3 and tail[0] < tail[1] < tail[2]
+    return (trail, is_rising_3d)
 
 
 def attach_delivery_metrics(rows: list[dict], delivery_bundle: dict | None) -> list[dict]:
-    """Attach official NSE `delivery_pct` and `delivery_qty` to each row dict (non-destructive)."""
+    """Attach official NSE latest + 3-day `delivery_trail` to each row dict (non-destructive)."""
     bundle = delivery_bundle or {}
     dmap = bundle.get("data") or {}
+    hmap = bundle.get("history") or {}
     ddate = str(bundle.get("date") or "")
+    ddates = list(bundle.get("dates") or ([ddate] if ddate else []))
     out: list[dict] = []
     for r in rows:
-        info = dmap.get(str(r.get("symbol", "")).strip().upper())
+        sym = str(r.get("symbol", "")).strip().upper()
+        info = dmap.get(sym)
+        hist = hmap.get(sym) or []
+        if not hist and info:
+            hist = [{"date": ddate, "deliv_pct": float(info["deliv_pct"]), "deliv_qty": int(info.get("deliv_qty", 0))}]
+        trail, rising_3d = format_delivery_trail(hist)
         if info:
             out.append({
                 **r,
                 "delivery_pct": float(info["deliv_pct"]),
                 "delivery_qty": int(info.get("deliv_qty", 0)),
                 "delivery_date": ddate,
+                "delivery_trail": trail,
+                "delivery_rising_3d": rising_3d,
             })
         else:
             out.append({
@@ -286,6 +312,8 @@ def attach_delivery_metrics(rows: list[dict], delivery_bundle: dict | None) -> l
                 "delivery_pct": r.get("delivery_pct"),
                 "delivery_qty": r.get("delivery_qty"),
                 "delivery_date": ddate or r.get("delivery_date", ""),
+                "delivery_trail": trail or r.get("delivery_trail", ""),
+                "delivery_rising_3d": rising_3d if hist else bool(r.get("delivery_rising_3d", False)),
             })
     return out
 
@@ -294,27 +322,29 @@ def _get_universe_rows(refresh_clicked: bool = False) -> list[dict]:
     """Return cached full-universe scan rows, computing once per session or on refresh."""
     if refresh_clicked:
         try:
-            fetch_nse_delivery_data.clear()
+            fetch_nse_delivery_history.clear()
         except Exception:
             pass
     if refresh_clicked or _SHARED_CACHE_KEY not in st.session_state:
         with st.spinner("Syncing latest prices & scanning all NSE Top-1000/1500 stocks..."):
             base_rows = scan_all_stocks_volume_and_squeeze(force_sync=refresh_clicked)
             try:
-                deliv_bundle = fetch_nse_delivery_data()
+                deliv_bundle = fetch_nse_delivery_history(days=3)
             except Exception:
-                deliv_bundle = {"date": "", "data": {}}
+                deliv_bundle = {"date": "", "dates": [], "data": {}, "history": {}}
             st.session_state[_SHARED_CACHE_KEY] = attach_delivery_metrics(base_rows, deliv_bundle)
             st.session_state[_SHARED_DELIV_DATE_KEY] = str(deliv_bundle.get("date") or "")
+            st.session_state[_SHARED_DELIV_DATES_KEY] = list(deliv_bundle.get("dates") or [])
     else:
-        # Auto-enrich cached session rows if delivery % wasn't loaded yet
+        # Auto-enrich cached session rows if 3-day delivery trail wasn't loaded yet
         cached = st.session_state.get(_SHARED_CACHE_KEY, [])
-        if cached and not any(r.get("delivery_pct") is not None for r in cached[:20]):
+        if cached and not any("→" in str(r.get("delivery_trail") or "") for r in cached[:20]):
             try:
-                deliv_bundle = fetch_nse_delivery_data()
+                deliv_bundle = fetch_nse_delivery_history(days=3)
                 if deliv_bundle.get("data"):
                     st.session_state[_SHARED_CACHE_KEY] = attach_delivery_metrics(cached, deliv_bundle)
                     st.session_state[_SHARED_DELIV_DATE_KEY] = str(deliv_bundle.get("date") or "")
+                    st.session_state[_SHARED_DELIV_DATES_KEY] = list(deliv_bundle.get("dates") or [])
             except Exception:
                 pass
     return st.session_state.get(_SHARED_CACHE_KEY, [])
@@ -378,6 +408,17 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
                 deliv_cell = f'<td style="padding:8px;text-align:center;font-weight:800;color:{d_col};">{d_f:.1f}%</td>'
             else:
                 deliv_cell = '<td style="padding:8px;text-align:center;color:#64748b;">—</td>'
+
+            deliv_trail = str(r.get("delivery_trail") or "").strip()
+            deliv_rising = bool(r.get("delivery_rising_3d", False))
+            if deliv_trail:
+                dt_col = "#00e676" if deliv_rising else ("#38bdf8" if (deliv_val is not None and float(deliv_val) >= 50.0) else "#cbd5e1")
+                dt_wt = "700" if deliv_rising else "500"
+                dt_suffix = " ↑" if deliv_rising else ""
+                deliv_trail_cell = f'<td style="padding:8px;font-size:0.74rem;color:{dt_col};font-weight:{dt_wt};white-space:nowrap;">{deliv_trail}{dt_suffix}</td>'
+            else:
+                deliv_trail_cell = '<td style="padding:8px;text-align:center;color:#64748b;">—</td>'
+
             mid_cells = (
                 f'<td style="padding:8px;text-align:center;font-weight:800;color:{consec_col};">{consec}d ↑</td>'
                 f'<td style="padding:8px;text-align:right;color:#e2e8f0;font-weight:600;">{_fmt_vol(r["curr_vol"])}</td>'
@@ -386,6 +427,7 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
                 f'<td style="padding:8px;text-align:center;color:#94a3b8;">{r["vol_vs_50"]:.2f}x</td>'
                 f'{deliv_cell}'
                 f'<td style="padding:8px;font-size:0.74rem;color:#cbd5e1;white-space:nowrap;">{r["vol_trail"]}</td>'
+                f'{deliv_trail_cell}'
             )
         else:
             nr7_badge = (
@@ -426,6 +468,7 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
             '<th style="padding:10px 8px;text-align:center;">Vol / 50d Avg</th>'
             '<th style="padding:10px 8px;text-align:center;color:#fbbf24;">Delivery %</th>'
             '<th style="padding:10px 8px;text-align:left;">Day-by-Day Vol Progression</th>'
+            '<th style="padding:10px 8px;text-align:left;color:#fbbf24;">Delivery % (3D)</th>'
         )
     else:
         mid_headers = (
@@ -532,6 +575,7 @@ def render_increasing_volume() -> None:
     matched = rank_and_sort_rows(matched, tab_kind="volume", sort_by=sort_by)
 
     deliv_date = str(st.session_state.get(_SHARED_DELIV_DATE_KEY) or "")
+    deliv_dates = list(st.session_state.get(_SHARED_DELIV_DATES_KEY) or [])
     has_deliv = sum(1 for r in matched if r.get("delivery_pct") is not None)
     high_deliv = sum(1 for r in matched if r.get("delivery_pct") is not None and float(r["delivery_pct"]) >= 50.0)
 
@@ -543,7 +587,12 @@ def render_increasing_volume() -> None:
     k5.metric("Pocket Pivots Today", sum(1 for r in matched if r.get("is_pocket_pivot")))
 
     disp = matched[:top_n]
-    deliv_note = f" | NSE Delivery % date: **{deliv_date}**" if deliv_date else " | NSE Delivery % unavailable (network/NSE block)"
+    if deliv_dates:
+        deliv_note = f" | NSE Delivery % (3d): **{' → '.join(deliv_dates)}**"
+    elif deliv_date:
+        deliv_note = f" | NSE Delivery % date: **{deliv_date}**"
+    else:
+        deliv_note = " | NSE Delivery % unavailable (network/NSE block)"
     st.caption(
         f"Showing **{len(disp)}** of **{len(matched)}** stocks with ≥ {min_consec} consecutive rising volume days "
         f"and Vol ≥ {min_ratio:.1f}x 20d avg{deliv_note}."
