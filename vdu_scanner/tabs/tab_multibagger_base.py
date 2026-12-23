@@ -15,7 +15,7 @@ from plotly.subplots import make_subplots
 
 from config import get_company_name
 from data_fetcher import get_top1500_nse_symbols, get_stock_sector
-from local_cache_manager import bulk_get_cached_ohlcv
+from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
 from breadth_ledger import get_stock_cluster_tag
 from trading_rules import evaluate_manas_trend_rules
 from utils import get_day_change_badge_html
@@ -166,10 +166,13 @@ def scan_multibagger_bases(
     min_box_days: int = 15,
     max_price: float = 1000.0,
     max_results: int = 30,
+    force_sync: bool = False,
 ) -> list[dict]:
-    """Scan NSE Top-1000 from local 1d cache for 2x Launchpad & High-Tight-Flag bases."""
+    """Scan NSE Top-1000 from local 1d cache (synced with latest daily bars) for 2x Launchpad & High-Tight-Flag bases."""
     symbols = [s.strip().upper().replace(".NS", "") for s in get_top1500_nse_symbols() if s.strip()]
     bulk_data = bulk_get_cached_ohlcv(symbols, "1d")
+    if len(bulk_data) >= 50:
+        bulk_data = sync_recent_ohlcv(symbols, bulk_data, period="10d", force=force_sync)
     if len(bulk_data) < 50:
         # Fallback for cloud/fresh environments where local 1d cache is not yet populated
         import yfinance as yf
@@ -215,6 +218,10 @@ def scan_multibagger_bases(
             continue
         res = detect_multibagger_base(sym, df, max_box_range_pct=max_box_range_pct, min_box_days=min_box_days)
         if res and (max_price <= 0 or res["cmp"] <= max_price):
+            try:
+                res["last_date"] = pd.to_datetime(df["Date"].iloc[-1]).strftime("%Y-%m-%d")
+            except Exception:
+                res["last_date"] = ""
             hits.append(res)
 
     hits.sort(key=lambda x: x["score"], reverse=True)
@@ -224,6 +231,7 @@ def scan_multibagger_bases(
 def _render_base_chart(sym: str, item: dict):
     """Render Plotly Candlestick + 50/200 SMA + highlighted Red Base Box + Volume."""
     bulk = bulk_get_cached_ohlcv([sym], "1d")
+    bulk = sync_recent_ohlcv([sym], bulk, period="10d")
     df = bulk.get(sym)
     if df is None or df.empty:
         st.warning(f"No chart data cached for {sym}.")
@@ -301,9 +309,13 @@ def render():
 
     cache_key = f"mb_cache_{max_range}_{min_days}_{max_price}_{max_res}"
     if refresh_btn or cache_key not in st.session_state:
-        with st.spinner("Scanning NSE Top-1000 for tight multibagger bases & dry-volume shelves..."):
+        with st.spinner("Syncing latest prices & scanning NSE Top-1000 for tight multibagger bases..."):
             st.session_state[cache_key] = scan_multibagger_bases(
-                max_box_range_pct=max_range, min_box_days=min_days, max_price=float(max_price), max_results=int(max_res)
+                max_box_range_pct=max_range,
+                min_box_days=min_days,
+                max_price=float(max_price),
+                max_results=int(max_res),
+                force_sync=refresh_btn,
             )
 
     results = st.session_state.get(cache_key, [])
@@ -323,6 +335,9 @@ def render():
     k2.metric("Active Breakouts", sum(1 for r in filtered if r["is_breakout"]))
     k3.metric("Avg Box Range", f"{sum(r['box_range_pct'] for r in filtered) / len(filtered):.1f}%")
     k4.metric("Avg Base Vol Dry", f"{sum(r['vol_dry_ratio'] for r in filtered) / len(filtered):.2f}x")
+    as_of_dates = [r.get("last_date", "") for r in filtered if r.get("last_date")]
+    if as_of_dates:
+        st.caption(f"Price data as of: **{max(as_of_dates)}**")
 
     from nitin_indicators import get_nitin_metrics_map, format_nitin_cells_html
     mb_nitin = get_nitin_metrics_map([r["symbol"] for r in filtered])
