@@ -131,9 +131,21 @@ def render():
                         detail_data['high_52w'] = float(df['High'].max())
                     if 'low_52w' not in detail_data or detail_data.get('low_52w') is None:
                         detail_data['low_52w'] = float(df['Low'].min())
-                today_date = df['Date'].iloc[-1]
-                dry_start_date = detail_data.get('dry_start_date', df['Date'].iloc[-min(30, len(df))] if len(df) > 0 else today_date)
-                dry_end_date = detail_data.get('dry_end_date', today_date)
+                df = df.copy()
+                df['Date'] = pd.to_datetime(df['Date'], errors='coerce').dt.tz_localize(None)
+                df = df.dropna(subset=['Date']).sort_values('Date')
+                today_date = pd.to_datetime(df['Date'].iloc[-1])
+                default_dry_start = df['Date'].iloc[-min(30, len(df))] if len(df) > 0 else today_date
+                raw_dry_start = detail_data.get('dry_start_date')
+                raw_dry_end = detail_data.get('dry_end_date')
+                dry_start_date = pd.to_datetime(raw_dry_start, errors='coerce') if raw_dry_start else default_dry_start
+                dry_end_date = pd.to_datetime(raw_dry_end, errors='coerce') if raw_dry_end else today_date
+                if pd.isna(dry_start_date):
+                    dry_start_date = default_dry_start
+                if pd.isna(dry_end_date):
+                    dry_end_date = today_date
+                dry_start_date = pd.Timestamp(dry_start_date).tz_localize(None)
+                dry_end_date = pd.Timestamp(dry_end_date).tz_localize(None)
                 dry_days_count = detail_data.get('dry_days_count', 0)
                 dry_avg_vol = detail_data.get('dry_avg_vol', df['Volume'].mean() if len(df) > 0 else 0)
                 volume_ratio = detail_data.get('volume_ratio', 1.0)
