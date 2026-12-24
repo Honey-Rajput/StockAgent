@@ -2036,48 +2036,31 @@ if run_full or run_sma:
             status_box.text(f"Phase 3/3: Scanning {n_stocks} active NSE listed equities...")
             prog_bar.progress(0)
             
-            # Parallel Execution Core (top-level picklable worker so loky bypasses the GIL cleanly)
-            prepared_items = []
-            for sym in scan_symbols:
-                clean_sym = sym.strip().upper()
-                df_sym = bulk_data.get(clean_sym)
-                if df_sym is None or len(df_sym) < 15:
-                    if clean_sym not in bulk_data:
+            # Parallel Execution Core
+            def process_and_fetch_if_needed(sym, df, benchmark_df, *args):
+                try:
+                    clean_sym = sym.strip().upper()
+                    if df is None or len(df) < 15:
+                        # Skip individual Yahoo round-trips for symbols already attempted in Phase 2
+                        if clean_sym in bulk_data:
+                            return {"failed": True, "error": "No historical data available"}
                         cached_cand = _preloaded_bulk_cache.get(clean_sym)
                         if cached_cand is not None and len(cached_cand) >= 50:
-                            df_sym = cached_cand
-                if df_sym is None or len(df_sym) < 15:
-                    failed_count += 1
-                    continue
-                prepared_items.append((sym, df_sym))
+                            df = cached_cand
+                    if df is None or len(df) < 15:
+                        return {"failed": True, "error": "No historical data available"}
+                    return process_single_symbol(sym, df, benchmark_df, *args)
+                except Exception as e:
+                    print(f"Internal error processing {sym}: {e}")
+                    return {"failed": True, "error": str(e)}
 
-            # Pre-warm company-name and sector maps once on main thread (avoids thread storms)
-            try:
-                from config import get_company_name as _warm_name
-                _warm_name("RELIANCE")
-            except Exception:
-                pass
-            try:
-                from data_fetcher import fetch_sector_map as _warm_sec
-                _warm_sec()
-            except Exception:
-                pass
-
-            n_workers = min(4, max(1, os.cpu_count() or 2))
+            n_workers = min(8, os.cpu_count() or 4)
             sma_timeframe_val = st.session_state.get("sma_timeframe_tab", "All (Multi-Timeframe Convergence)")
-            _backend = "loky" if n_workers > 1 else "threading"
-            try:
-                generator = joblib.Parallel(n_jobs=n_workers, backend=_backend, batch_size=25, return_as="generator_unordered")(
-                    joblib.delayed(process_single_symbol)(
-                        sym, df_sym, nifty_benchmark_df, open_price_map, close_price_map, high_price_map, low_price_map, volume_map, min_dry, max_dry, min_vol_ratio, min_price_chg, min_dry_spikes, min_signal_str, above_50dma_only, above_200dma_only, vcp_max_tightness, sma20_lower_bound, sma20_upper_bound, sma50_lower_bound, sma50_upper_bound, sma20_min_volume, sma_timeframe_val, scan_mode_flag
-                    ) for sym, df_sym in prepared_items
-                )
-            except Exception:
-                generator = joblib.Parallel(n_jobs=n_workers, backend="threading", return_as="generator_unordered")(
-                    joblib.delayed(process_single_symbol)(
-                        sym, df_sym, nifty_benchmark_df, open_price_map, close_price_map, high_price_map, low_price_map, volume_map, min_dry, max_dry, min_vol_ratio, min_price_chg, min_dry_spikes, min_signal_str, above_50dma_only, above_200dma_only, vcp_max_tightness, sma20_lower_bound, sma20_upper_bound, sma50_lower_bound, sma50_upper_bound, sma20_min_volume, sma_timeframe_val, scan_mode_flag
-                    ) for sym, df_sym in prepared_items
-                )
+            generator = joblib.Parallel(n_jobs=n_workers, backend="threading", return_as="generator_unordered")(
+                joblib.delayed(process_and_fetch_if_needed)(
+                    sym, bulk_data.get(sym.strip().upper()), nifty_benchmark_df, open_price_map, close_price_map, high_price_map, low_price_map, volume_map, min_dry, max_dry, min_vol_ratio, min_price_chg, min_dry_spikes, min_signal_str, above_50dma_only, above_200dma_only, vcp_max_tightness, sma20_lower_bound, sma20_upper_bound, sma50_lower_bound, sma50_upper_bound, sma20_min_volume, sma_timeframe_val, scan_mode_flag
+                ) for sym in scan_symbols
+            )
             
             for i, res in enumerate(generator):
                 try:
@@ -2116,10 +2099,9 @@ if run_full or run_sma:
                     failed_count += 1
                     
                 # Throttle UI Updates (every 25 iterations or at the end)
-                _total_prep = max(1, len(prepared_items))
-                if (i + 1) % 25 == 0 or i + 1 == _total_prep:
-                    status_box.text(f"Phase 3/3: Scanning ({i+1}/{_total_prep})")
-                    prog_bar.progress(min(1.0, (i + 1) / _total_prep))
+                if (i + 1) % 25 == 0 or i + 1 == n_stocks:
+                    status_box.text(f"Phase 3/3: Scanning ({i+1}/{n_stocks})")
+                    prog_bar.progress((i + 1) / n_stocks)
     
             # Clean progress assets
             prog_bar.empty()

@@ -1627,132 +1627,110 @@ def calc_atr_from_tr(tr: pd.Series, length: int) -> pd.Series:
         
     return pd.Series(rma_values, index=tr.index)
 
-def _last_rma(tr_arr: np.ndarray, length: int) -> float:
-    """Vectorized exact Wilder RMA (Pine Script ATR) at the final bar only — ~400x faster than loop."""
-    n = len(tr_arr)
-    if n == 0:
-        return float("nan")
-    alpha = 1.0 / length
-    beta = 1.0 - alpha
-    if n < length:
-        w = beta ** np.arange(n - 1, -1, -1, dtype=np.float64)
-        w[1:] *= alpha
-        return float(np.dot(w, tr_arr))
-    seed = float(np.mean(tr_arr[:length]))
-    rem = n - length
-    if rem == 0:
-        return seed
-    tail_w = alpha * (beta ** np.arange(rem - 1, -1, -1, dtype=np.float64))
-    return float(seed * (beta ** rem) + np.dot(tail_w, tr_arr[length:]))
-
-
 def calc_vpa_trends(df: pd.DataFrame) -> dict:
     """
     Computes the VPA Major, Mid, and Minor trends based on RWI High/Low.
     Short term: 2, 8
     Long term: 10, 40
-    Vectorized on the final bar for ~400x faster Full Scanner execution.
     """
     if df is None or len(df) < 3:
         return {"major": 0, "mid": 0, "minor": 0, "rsi": 0.0, "cci": 0.0}
+        
+    # Pre-compute True Range ONCE instead of 72 times
+    close_prev = df['Close'].shift(1)
+    tr1 = df['High'] - df['Low']
+    tr2 = (df['High'] - close_prev).abs()
+    tr3 = (df['Low'] - close_prev).abs()
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        
+    def get_rsh(ps):
+        low_shifted = df['Low'].shift(ps)
+        atr_val = calc_atr_from_tr(tr, ps)
+        return (df['High'] - low_shifted) / (atr_val * np.sqrt(ps))
 
-    high_arr = df['High'].to_numpy(dtype=np.float64, copy=False)
-    low_arr = df['Low'].to_numpy(dtype=np.float64, copy=False)
-    close_arr = df['Close'].to_numpy(dtype=np.float64, copy=False)
-    n = len(close_arr)
+    def get_rsl(ps):
+        high_shifted = df['High'].shift(ps)
+        atr_val = calc_atr_from_tr(tr, ps)
+        return (high_shifted - df['Low']) / (atr_val * np.sqrt(ps))
+        
+    def get_max_rsh(start_ps, end_ps):
+        if start_ps >= len(df):
+            return pd.Series(0, index=df.index)
+        actual_end_ps = min(end_ps, len(df) - 1)
+        if actual_end_ps < start_ps:
+            return pd.Series(0, index=df.index)
+            
+        res = get_rsh(start_ps)
+        for ps in range(start_ps + 1, actual_end_ps + 1):
+            res = np.maximum(res, get_rsh(ps))
+        return res
 
-    # Exact True Range matching pd.concat([tr1, tr2, tr3]).max(axis=1)
-    tr_arr = np.empty(n, dtype=np.float64)
-    tr_arr[0] = high_arr[0] - low_arr[0]
-    if n > 1:
-        cp = close_arr[:-1]
-        tr_arr[1:] = np.maximum(
-            high_arr[1:] - low_arr[1:],
-            np.maximum(np.abs(high_arr[1:] - cp), np.abs(low_arr[1:] - cp)),
-        )
-    if np.isnan(tr_arr).any():
-        # Rare NaN safety fallback
-        tr_arr = np.nan_to_num(tr_arr, nan=0.0)
-
-    last_high = float(high_arr[-1])
-    last_low = float(low_arr[-1])
-
-    def _max_rwi(start_ps: int, end_ps: int) -> tuple[float, float]:
-        if start_ps >= n:
-            return 0.0, 0.0
-        actual_end = min(end_ps, n - 1)
-        if actual_end < start_ps:
-            return 0.0, 0.0
-        max_h = -np.inf
-        max_l = -np.inf
-        for ps in range(start_ps, actual_end + 1):
-            atr_last = _last_rma(tr_arr, ps)
-            denom = atr_last * np.sqrt(ps)
-            if denom == 0.0 or np.isnan(denom):
-                continue
-            rsh = (last_high - float(low_arr[n - 1 - ps])) / denom
-            rsl = (float(high_arr[n - 1 - ps]) - last_low) / denom
-            if rsh > max_h:
-                max_h = rsh
-            if rsl > max_l:
-                max_l = rsl
-        if np.isinf(max_h):
-            max_h = 0.0
-        if np.isinf(max_l):
-            max_l = 0.0
-        return float(max_h), float(max_l)
-
-    latest_ground, latest_sky = _max_rwi(2, 8)
-    latest_j2, latest_k2 = _max_rwi(10, 40)
-    latest_j = latest_j2 - latest_k2
-
+    def get_max_rsl(start_ps, end_ps):
+        if start_ps >= len(df):
+            return pd.Series(0, index=df.index)
+        actual_end_ps = min(end_ps, len(df) - 1)
+        if actual_end_ps < start_ps:
+            return pd.Series(0, index=df.index)
+            
+        res = get_rsl(start_ps)
+        for ps in range(start_ps + 1, actual_end_ps + 1):
+            res = np.maximum(res, get_rsl(ps))
+        return res
+        
+    # Short term RWI High/Low
+    ground = get_max_rsh(2, 8)
+    sky = get_max_rsl(2, 8)
+    
+    # Long term RWI High/Low
+    RWILHi = get_max_rsh(10, 40)
+    RWILLo = get_max_rsl(10, 40)
+    
+    j = RWILHi - RWILLo
+    j2 = RWILHi
+    k2 = RWILLo
+    
+    latest_ground = ground.iloc[-1]
+    latest_sky = sky.iloc[-1]
+    latest_j = j.iloc[-1]
+    latest_j2 = j2.iloc[-1]
+    latest_k2 = k2.iloc[-1]
+    
     # Evaluate Minor trend (Short-term RWI: 2 to 8)
     minor_trend = 1 if latest_ground > 1 else (-1 if latest_sky > 1 else 0)
+    
     # Evaluate Major trend (Difference of Long-term RWI)
     major_trend = 1 if latest_j > 1 else (-1 if latest_j < -1 else 0)
+
     # Evaluate Mid trend (Long-term RWI: 10 to 40)
     mid_trend = 1 if latest_j2 > 1 else (-1 if latest_k2 > 1 else 0)
+    
+    # Calculate RSI (14)
+    close_series = df['Close']
+    delta = close_series.diff()
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+    ema_gain = gain.ewm(com=13, adjust=False).mean()
+    ema_loss = loss.ewm(com=13, adjust=False).mean()
+    rs = ema_gain / (ema_loss + 1e-9)
+    rsi_series = 100 - (100 / (1 + rs))
+    rsi_val = float(rsi_series.iloc[-1]) if len(rsi_series) > 0 else 0.0
 
-    # Calculate RSI (14) matching ewm(com=13, adjust=False) on final bar
-    if n >= 2:
-        delta = np.diff(close_arr)
-        gain = np.clip(delta, 0.0, None)
-        loss = np.clip(-delta, 0.0, None)
-        if np.isnan(gain).any() or np.isnan(loss).any():
-            gain = np.nan_to_num(gain, nan=0.0)
-            loss = np.nan_to_num(loss, nan=0.0)
-        alpha_r = 1.0 / 14.0
-        beta_r = 1.0 - alpha_r
-        m = len(gain)
-        w_r = beta_r ** np.arange(m - 1, -1, -1, dtype=np.float64)
-        w_r[1:] *= alpha_r
-        ema_gain = float(np.dot(w_r, gain))
-        ema_loss = float(np.dot(w_r, loss))
-        rs = ema_gain / (ema_loss + 1e-9)
-        rsi_val = float(100.0 - (100.0 / (1.0 + rs)))
-    else:
-        rsi_val = 0.0
-
-    # Calculate CCI (14) on final bar (no Python rolling.apply lambda)
-    if n >= 14:
-        tp_tail = (high_arr[-14:] + low_arr[-14:] + close_arr[-14:]) / 3.0
-        sma_tp = float(np.mean(tp_tail))
-        mad_val = float(np.mean(np.abs(tp_tail - sma_tp)))
-        cci_val = float((tp_tail[-1] - sma_tp) / (0.015 * mad_val + 1e-9))
-        if np.isnan(cci_val):
-            cci_val = 0.0
-    else:
-        cci_val = 0.0
-
+    # Calculate CCI (14)
+    tp = (df['High'] + df['Low'] + close_series) / 3
+    sma_tp = tp.rolling(window=14).mean()
+    mad_manual = tp.rolling(window=14).apply(lambda x: abs(x - x.mean()).mean(), raw=True)
+    cci_series = (tp - sma_tp) / (0.015 * mad_manual + 1e-9)
+    cci_val = float(cci_series.iloc[-1]) if len(cci_series) > 0 and not pd.isna(cci_series.iloc[-1]) else 0.0
+    
     return {
         "major": major_trend,
         "mid": mid_trend,
         "minor": minor_trend,
-        "major_val": round(float(latest_j), 2) if not np.isnan(latest_j) else 0.0,
-        "mid_val": round(float(latest_ground), 2) if not np.isnan(latest_ground) else 0.0,
-        "minor_val": round(float(latest_j2), 2) if not np.isnan(latest_j2) else 0.0,
+        "major_val": round(float(latest_j), 2) if not pd.isna(latest_j) else 0.0,
+        "mid_val": round(float(latest_ground), 2) if not pd.isna(latest_ground) else 0.0,
+        "minor_val": round(float(latest_j2), 2) if not pd.isna(latest_j2) else 0.0,
         "rsi": round(rsi_val, 2),
-        "cci": round(cci_val, 2),
+        "cci": round(cci_val, 2)
     }
 
 def scan_vpa_trend(symbol: str, df: pd.DataFrame, indicators: dict = None) -> dict | None:

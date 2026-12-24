@@ -125,10 +125,8 @@ COMPANY_NAME_MAP = {
     "ZOMATO": "Zomato Ltd."
 }
 
-# Global cache for company names to prevent redundant imports / thread storms
-import threading as _threading
+# Global cache for company names to prevent redundant imports
 _DYNAMIC_COMPANY_NAME_MAP = None
-_COMPANY_NAME_LOCK = _threading.Lock()
 
 def get_company_name(symbol):
     """
@@ -138,14 +136,12 @@ def get_company_name(symbol):
     base_sym = symbol.replace(".NS", "").upper().strip()
     
     if _DYNAMIC_COMPANY_NAME_MAP is None:
-        with _COMPANY_NAME_LOCK:
-            if _DYNAMIC_COMPANY_NAME_MAP is None:
-                try:
-                    from data_fetcher import fetch_nse_company_names
-                    _DYNAMIC_COMPANY_NAME_MAP = fetch_nse_company_names() or {}
-                except Exception as err:
-                    print(f"Failed to fetch dynamic company names: {err}")
-                    _DYNAMIC_COMPANY_NAME_MAP = {}
+        try:
+            from data_fetcher import fetch_nse_company_names
+            _DYNAMIC_COMPANY_NAME_MAP = fetch_nse_company_names()
+        except Exception as err:
+            print(f"Failed to fetch dynamic company names: {err}")
+            _DYNAMIC_COMPANY_NAME_MAP = {}
             
     if _DYNAMIC_COMPANY_NAME_MAP and base_sym in _DYNAMIC_COMPANY_NAME_MAP:
         return _DYNAMIC_COMPANY_NAME_MAP[base_sym]
