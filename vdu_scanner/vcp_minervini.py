@@ -59,11 +59,29 @@ def _roc(series: pd.Series, length: int) -> pd.Series:
     return (series - series.shift(length)) / series.shift(length) * 100
 
 
+_BM_CACHE_LOCK = __import__("threading").Lock()
+_BM_CACHE: dict[tuple[str, str, str], pd.DataFrame] = {}
+
+
 def _fetch_history(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
     df = yf.download(symbol, period=period, interval=interval, progress=False, auto_adjust=False)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     return df
+
+
+def _get_cached_benchmark(symbol: str, period: str = "2y", interval: str = "1d") -> pd.DataFrame:
+    key = (symbol, period, interval)
+    with _BM_CACHE_LOCK:
+        if key in _BM_CACHE:
+            return _BM_CACHE[key]
+    try:
+        bm = _fetch_history(symbol, period, interval)
+    except Exception:
+        bm = pd.DataFrame()
+    with _BM_CACHE_LOCK:
+        _BM_CACHE[key] = bm
+    return bm
 
 
 # ==========================================
@@ -157,10 +175,11 @@ class MinerviniVCPAnalyzer:
         """Relative Price Strength proxy vs benchmark, weighted ROC blend."""
         df = self.df
         c = self.cfg
-        if self.benchmark_df is not None and not self.benchmark_df.empty:
+        if self.benchmark_df is not None:
+            # Respect caller-supplied benchmark (even if empty) so bulk scans never re-download ^NSEI per stock.
             bm = self.benchmark_df
         else:
-            bm = _fetch_history(c.benchmark, self.period, self.interval)
+            bm = _get_cached_benchmark(c.benchmark, self.period, self.interval)
         
         if bm.empty:
             df["rpr_proxy"] = 50.0  # fallback
