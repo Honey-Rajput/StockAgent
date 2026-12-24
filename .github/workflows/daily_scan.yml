@@ -3,6 +3,9 @@ name: Daily Volume Surge Scanner
 on:
   workflow_dispatch: # Allows manual trigger from GitHub UI
 
+permissions:
+  contents: write
+
 jobs:
   run-scanner:
     runs-on: ubuntu-latest
@@ -33,3 +36,16 @@ jobs:
         run: |
           cd vdu_scanner
           python cron_scanner.py
+
+      - name: Commit & Push Latest Scan Snapshot to main
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+          git add vdu_scanner/last_scan_snapshot.json
+          if git diff --staged --quiet; then
+            echo "No scan snapshot changes to commit"
+            exit 0
+          fi
+          git commit -m "chore(scan): daily scanner snapshot update [skip ci]"
+          git pull --rebase origin main
+          git push

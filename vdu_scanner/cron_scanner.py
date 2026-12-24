@@ -459,7 +459,7 @@ def run_headless_scan():
         if weekly_mom_list: database.save_weekly_momentum_results(today_ist_str, weekly_mom_list)
         if vpa_squeeze_list: database.save_vpa_squeeze_only(today_ist_str, vpa_squeeze_list)
         
-        print("✅ Scan results successfully cached in Turso PostgreSQL!")
+        print("✅ Scan results successfully cached in database!")
         
         # Trigger background AI scans automatically
         all_flagged_syms = [r['symbol'] for r in flagged_list]
@@ -469,6 +469,37 @@ def run_headless_scan():
             
     except Exception as db_err:
         print(f"❌ Failed to cache daily scan results to database: {db_err}")
+
+    # Always persist latest JSON snapshot (even if cloud DB fails/hits quota)
+    try:
+        from scan_snapshot import save_scan_snapshot
+        snap_state = {
+            "scan_results_date": today_ist_str,
+            "total_scanned": len(scan_symbols),
+            "scan_results": flagged_list,
+            "gapup_results": gapup_list,
+            "above_ma_results": above_ma_list,
+            "support_ma_results": support_ma_list,
+            "crossover_ma_results": crossover_ma_list,
+            "minervini_results": minervini_list,
+            "stage_analysis_results": stage_analysis_list,
+            "wt_results": wt_list,
+            "vcs_results": vcs_list,
+            "vpa_results": vpa_list,
+            "vp_results": vp_list,
+            "ema_support_results": ema_support_list,
+            "vpa_squeeze_results": vpa_squeeze_list,
+            "stage2_results": stage2_list,
+            "support_rsi_results": support_rsi_list,
+            "monthly_momentum_results": monthly_mom_list,
+            "weekly_momentum_results": weekly_mom_list,
+            "zanger_results": zanger_list,
+            "vcp_minervini_results": structural_vcp_list,
+        }
+        snap_ok = save_scan_snapshot(snap_state, publish_remote=False, scan_source="Cron Scanner")
+        print(f"Snapshot saved to last_scan_snapshot.json={snap_ok} ({today_ist_str})")
+    except Exception as snap_err:
+        print(f"⚠️ Failed to save scan snapshot: {snap_err}")
 
     # Aggressively prune the historical database to keep size down (default 380 days)
     print("Pruning old historical data to maintain database size...")
