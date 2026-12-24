@@ -5,21 +5,27 @@ import database
 from config import IST_TIMEZONE
 import importlib
 
+import inspect
+
 # Robust resolution of scan_flat_base_squeeze with hot-reload and inline fallback
 scan_flat_base_squeeze = None
 try:
     import scanner
-    if not hasattr(scanner, 'scan_flat_base_squeeze'):
+    fn = getattr(scanner, 'scan_flat_base_squeeze', None)
+    if fn is None or 'base_days' not in inspect.signature(fn).parameters:
         importlib.reload(scanner)
-    scan_flat_base_squeeze = getattr(scanner, 'scan_flat_base_squeeze', None)
+        fn = getattr(scanner, 'scan_flat_base_squeeze', None)
+    scan_flat_base_squeeze = fn
 except Exception:
     scan_flat_base_squeeze = None
 
 if scan_flat_base_squeeze is None:
     def scan_flat_base_squeeze(symbol: str, df: pd.DataFrame, indicators: dict | None = None,
                                max_gap_pct: float = 3.5, max_base_range_pct: float = 16.0,
-                               strict_bullish_alignment: bool = True):
-        if df is None or len(df) < 50:
+                               strict_bullish_alignment: bool = True,
+                               base_days: int = 30):
+        lookback_days = max(10, min(60, int(base_days or 30)))
+        if df is None or len(df) < max(50, lookback_days):
             return None
         try:
             from scanner import calc_vpa_trends, calculate_trade_levels
@@ -28,7 +34,7 @@ if scan_flat_base_squeeze is None:
                 return None
                 
             close_series = df['Close'].dropna()
-            if len(close_series) < 50:
+            if len(close_series) < max(50, lookback_days):
                 return None
                 
             sma10 = float(close_series.rolling(window=10).mean().iloc[-1])
@@ -51,8 +57,8 @@ if scan_flat_base_squeeze is None:
             if ma_gap_pct > max_gap_pct:
                 return None
                 
-            c30 = close_series.iloc[-30:]
-            base_range_pct = ((c30.max() - c30.min()) / c30.min()) * 100
+            c_base = close_series.iloc[-lookback_days:]
+            base_range_pct = ((c_base.max() - c_base.min()) / c_base.min()) * 100
             if base_range_pct > max_base_range_pct:
                 return None
                 
@@ -148,17 +154,36 @@ def render():
             print(f"Error loading cached flat base: {e}")
             
     # Parameter Controls in an Expander
-    with st.expander("⚙️ Scanner Filter Parameters", expanded=False):
-        p_col1, p_col2, p_col3 = st.columns(3)
+    with st.expander("⚙️ Scanner Filter Parameters", expanded=True):
+        p_col1, p_col2, p_col3, p_col4 = st.columns(4)
         with p_col1:
-            max_gap = st.slider("Max Compression Gap (%)", min_value=1.5, max_value=6.0, value=3.5, step=0.25,
-                                help="Maximum spread percentage between 10, 21, and 50 SMAs. Cohance is ~2.5%.")
+            max_gap = st.slider(
+                "Max Compression Gap (%)",
+                min_value=1.5, max_value=15.0, value=12.0, step=0.5,
+                help="Maximum spread percentage between 10, 21, and 50 SMAs (adjustable up to 15%).",
+                key="fb_max_gap_slider",
+            )
         with p_col2:
-            max_base = st.slider("Max 30-Day Channel Range (%)", min_value=8.0, max_value=25.0, value=16.0, step=1.0,
-                                 help="Max (High - Low) / Low percentage over last 30 trading days. Ensures a flat horizontal base.")
+            base_days = st.slider(
+                "Base Lookback Days",
+                min_value=15, max_value=60, value=30, step=5,
+                help="Number of trading days to measure the flat base channel (up to 60 days).",
+                key="fb_base_days_slider",
+            )
         with p_col3:
-            strict_stack = st.checkbox("Strict Bullish Stack (10 ≥ 21 ≥ 50)", value=True,
-                                       help="Ensures moving averages are stacked in proper ascending bullish order.")
+            max_base = st.slider(
+                f"Max {base_days}-Day Channel Range (%)",
+                min_value=8.0, max_value=25.0, value=16.0, step=1.0,
+                help=f"Max (High - Low) / Low percentage over last {base_days} trading days. Ensures a flat horizontal base.",
+                key="fb_max_base_slider",
+            )
+        with p_col4:
+            strict_stack = st.checkbox(
+                "Strict Bullish Stack (10 ≥ 21 ≥ 50)",
+                value=True,
+                help="Ensures moving averages are stacked in proper ascending bullish order.",
+                key="fb_strict_stack_chk",
+            )
     
     col_btn, col_info = st.columns([3, 7])
     with col_btn:
@@ -169,16 +194,18 @@ def render():
         with st.spinner("Scanning for Flat Base Squeeze setups across all NSE equities..."):
             try:
                 from data_fetcher import get_all_nse_symbols
-                from local_cache_manager import bulk_get_cached_ohlcv
+                from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
                 
                 raw_symbols = get_all_nse_symbols()
                 symbols_to_scan = [s.strip().upper().replace('.NS', '') for s in raw_symbols if str(s).strip()]
                 
                 prog = st.progress(0)
                 status = st.empty()
-                status.text("Fetching market data from cache...")
+                status.text("Fetching & syncing latest market data...")
                 
                 bulk_cached = bulk_get_cached_ohlcv(symbols_to_scan, "1d")
+                if len(bulk_cached) >= 50:
+                    bulk_cached = sync_recent_ohlcv(symbols_to_scan, bulk_cached, period="10d")
                 status.text("Evaluating flat base channel and VPA compression...")
                 prog.progress(0.7)
                 
@@ -188,7 +215,8 @@ def render():
                         sym, df,
                         max_gap_pct=max_gap,
                         max_base_range_pct=max_base,
-                        strict_bullish_alignment=strict_stack
+                        strict_bullish_alignment=strict_stack,
+                        base_days=base_days,
                     )
                     if res is not None:
                         results.append(res)
@@ -244,7 +272,7 @@ def render():
                 "cmp": st.column_config.NumberColumn("CMP (₹)", format="%.2f", width="small"),
                 "day_change_pct": st.column_config.NumberColumn("Chg %", format="%.2f", width="small"),
                 "ma_gap_pct": st.column_config.NumberColumn("MA Gap %", format="%.2f%%", width="small", help="Max distance % between 10, 21, and 50 SMAs."),
-                "base_range_pct": st.column_config.NumberColumn("30d Base %", format="%.2f%%", width="small", help="Price swing range over the last 30 trading days (narrower = tighter base)."),
+                "base_range_pct": st.column_config.NumberColumn(f"{base_days}d Base %", format="%.2f%%", width="small", help=f"Price swing range over the last {base_days} trading days (narrower = tighter base)."),
                 "sma10": st.column_config.NumberColumn("10 SMA", format="%.2f", width="small"),
                 "sma21": st.column_config.NumberColumn("21 SMA", format="%.2f", width="small"),
                 "sma50": st.column_config.NumberColumn("50 SMA", format="%.2f", width="small"),

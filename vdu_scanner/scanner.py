@@ -1924,18 +1924,20 @@ def scan_vpa_ma_squeeze(
 
 def scan_flat_base_squeeze(symbol: str, df: pd.DataFrame, indicators: dict = None,
                            max_gap_pct: float = 3.5, max_base_range_pct: float = 16.0,
-                           strict_bullish_alignment: bool = True) -> dict | None:
+                           strict_bullish_alignment: bool = True,
+                           base_days: int = 30) -> dict | None:
     """
     Scans for stocks coiling inside a tight horizontal consolidation base (like Cohance Lifesciences).
     Criteria:
     1. Daily VPA is Green (Major=1, Mid=1, Minor=1).
     2. Strict Bullish MA Alignment: 10 SMA >= 21 SMA >= 50 SMA.
-    3. Tight MA Compression: Distance between 10/21/50 SMA <= max_gap_pct (default 3.5%).
-    4. Horizontal Base Consolidation: 30-day price range <= max_base_range_pct (default 16%).
+    3. Tight MA Compression: Distance between 10/21/50 SMA <= max_gap_pct (default 3.5%, configurable up to 15%).
+    4. Horizontal Base Consolidation: `base_days`-day price range <= max_base_range_pct (default 30d / 16%, max 60d).
     5. Price resting at or above the squeeze cluster (CMP >= 10 SMA) and not extended (>5%).
     6. Non-dumping candle (day_change_pct >= -1.0%).
     """
-    if df is None or len(df) < 50:
+    lookback_days = max(10, min(60, int(base_days or 30)))
+    if df is None or len(df) < max(50, lookback_days):
         return None
         
     try:
@@ -1945,7 +1947,7 @@ def scan_flat_base_squeeze(symbol: str, df: pd.DataFrame, indicators: dict = Non
             return None
             
         close_series = df['Close'].dropna()
-        if len(close_series) < 50:
+        if len(close_series) < max(50, lookback_days):
             return None
             
         sma10 = float(close_series.rolling(window=10).mean().iloc[-1])
@@ -1970,9 +1972,9 @@ def scan_flat_base_squeeze(symbol: str, df: pd.DataFrame, indicators: dict = Non
         if ma_gap_pct > max_gap_pct:
             return None
             
-        # 3. Horizontal Base Channel (30-day range)
-        c30 = close_series.iloc[-30:]
-        base_range_pct = ((c30.max() - c30.min()) / c30.min()) * 100
+        # 3. Horizontal Base Channel (`lookback_days`-day range, up to 60 days)
+        c_base = close_series.iloc[-lookback_days:]
+        base_range_pct = ((c_base.max() - c_base.min()) / c_base.min()) * 100
         if base_range_pct > max_base_range_pct:
             return None
             
