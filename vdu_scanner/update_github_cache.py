@@ -114,9 +114,12 @@ def run_update(
         "scan_results": [], "gapup_results": [], "above_ma_results": [], "support_ma_results": [],
         "crossover_ma_results": [], "minervini_results": [], "stage_analysis_results": [],
         "wt_results": [], "vcs_results": [], "vpa_results": [], "vp_results": [],
-        "ema_support_results": [], "vpa_squeeze_results": [], "near_30sma_results": [],
-        "stage2_results": [], "monthly_momentum_results": [], "weekly_momentum_results": [],
-        "zanger_results": [], "hh_hl_results": [], "flat_base_results": [],
+        "ema_support_results": [], "vpa_squeeze_results": [], "vpa_squeeze_weekly_results": [],
+        "vpa_squeeze_monthly_results": [], "near_30sma_results": [], "near_30sma_weekly_results": [],
+        "near_30sma_monthly_results": [], "stage2_results": [], "support_rsi_results": [],
+        "monthly_momentum_results": [], "weekly_momentum_results": [], "zanger_results": [],
+        "hh_hl_results": [], "hh_hl_weekly_results": [], "flat_base_results": [],
+        "vcp_minervini_results": [],
         "scan_results_date": last_date, "total_scanned": len(valid_syms),
     }
 
@@ -125,16 +128,42 @@ def run_update(
         "support_ma": "support_ma_results", "crossover_ma": "crossover_ma_results", "minervini": "minervini_results",
         "stage_analysis": "stage_analysis_results", "wt": "wt_results", "vcs": "vcs_results",
         "vpa": "vpa_results", "volume_profile": "vp_results", "ema_support": "ema_support_results",
-        "vpa_squeeze": "vpa_squeeze_results", "near_30sma": "near_30sma_results", "stage2": "stage2_results",
+        "vpa_squeeze": "vpa_squeeze_results", "vpa_squeeze_weekly": "vpa_squeeze_weekly_results",
+        "vpa_squeeze_monthly": "vpa_squeeze_monthly_results", "near_30sma": "near_30sma_results",
+        "near_30sma_weekly": "near_30sma_weekly_results", "near_30sma_monthly": "near_30sma_monthly_results",
+        "stage2": "stage2_results", "support_rsi": "support_rsi_results",
         "monthly_momentum": "monthly_momentum_results", "weekly_momentum": "weekly_momentum_results",
-        "zanger": "zanger_results", "hh_hl": "hh_hl_results", "flat_base": "flat_base_results",
+        "zanger": "zanger_results", "hh_hl": "hh_hl_results", "hh_hl_weekly": "hh_hl_weekly_results",
+        "flat_base": "flat_base_results",
     }
 
+    structural_vcp_list = []
     for r in results:
         if r and not r.get("failed"):
             for src_k, dst_k in key_map.items():
                 if r.get(src_k):
                     state[dst_k].append(r[src_k])
+            if r.get("structural_vcp"):
+                structural_vcp_list.append(r["structural_vcp"])
+
+    if structural_vcp_list:
+        vcp_df = pd.DataFrame(structural_vcp_list)
+        if "Trend (TPR)" in vcp_df.columns:
+            tpr_ok = vcp_df["Trend (TPR)"].astype(str).str.contains("PASSED", case=False, na=False)
+            sig_ok = pd.Series(False, index=vcp_df.index)
+            if "Entry Signal" in vcp_df.columns:
+                sig_ok = sig_ok | vcp_df["Entry Signal"].isin(["BREAKOUT", "EARLY ENTRY"])
+            for v_col in ("VCP (5d)", "VCP (10d)", "VCP (15d)"):
+                if v_col in vcp_df.columns:
+                    sig_ok = sig_ok | (vcp_df[v_col] == "SQUEEZE")
+            vcp_df = vcp_df[tpr_ok & sig_ok].copy()
+        if not vcp_df.empty and "Entry Signal" in vcp_df.columns:
+            rs_proxy = pd.to_numeric(vcp_df.get("RS Proxy", 50), errors="coerce").fillna(50)
+            vcp_range = pd.to_numeric(vcp_df.get("VCP range %", 100), errors="coerce").fillna(100)
+            vcp_df["Score"] = rs_proxy - (vcp_range * 5)
+            vcp_df = vcp_df.sort_values(by="Score", ascending=False)
+            vcp_df.insert(0, "Rank", range(1, len(vcp_df) + 1))
+        state["vcp_minervini_results"] = vcp_df.to_dict("records") if not vcp_df.empty else []
 
     snap_ok = save_scan_snapshot(state)
     print(f"[{time.time() - t0:.1f}s] Saved last_scan_snapshot.json={snap_ok} ({last_date}), VDU={len(state['scan_results'])}", flush=True)
