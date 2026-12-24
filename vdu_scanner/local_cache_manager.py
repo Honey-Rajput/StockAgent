@@ -146,14 +146,17 @@ def bulk_get_cached_ohlcv(symbols: list, timeframe: str = "1d", min_latest_date:
                         result_dict[sym] = df_sym
                     
         cur.close()
-        if timeframe == "1d" and min_latest_date is None and len(result_dict) < min(100, max(1, len(clean_syms) // 2)):
+        missing_syms = [s for s in clean_syms if s not in result_dict]
+        should_hydrate_gh = (
+            len(result_dict) < min(100, max(1, len(clean_syms) // 2))
+            or len(missing_syms) > max(10, len(clean_syms) // 10)
+        )
+        if timeframe == "1d" and min_latest_date is None and should_hydrate_gh:
             try:
                 from github_cache import load_ohlcv_snapshot_from_github
-                gh_map = load_ohlcv_snapshot_from_github(symbols=clean_syms)
+                gh_map = load_ohlcv_snapshot_from_github(symbols=missing_syms)
                 for sym, gh_df in gh_map.items():
-                    if sym in result_dict:
-                        result_dict[sym] = _merge_recent_bars(gh_df, result_dict[sym])
-                    else:
+                    if sym not in result_dict:
                         result_dict[sym] = gh_df
             except Exception as _gh_err:
                 print(f"GitHub OHLCV fallback error (non-fatal): {_gh_err}")

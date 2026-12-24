@@ -86,7 +86,8 @@ def test_database_quota_exceeded_trips_long_cooldown_without_sleep():
     orig_cd = database._pg_cooldown_until
     try:
         database._pg_cooldown_until = 0.0
-        with patch("database.get_database_url", return_value="postgresql://user:pass@host/db"), \
+        with patch("database.get_primary_db", return_value="postgres"), \
+             patch("database.get_database_url", return_value="postgresql://user:pass@host/db"), \
              patch("database.get_postgres_pool", side_effect=Exception("ERROR: Your account or project has exceeded the quota")), \
              patch("database.time.sleep") as mock_sleep, \
              patch("database.sqlite3.connect", return_value=MagicMock()):
