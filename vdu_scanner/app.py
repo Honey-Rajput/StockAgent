@@ -2413,8 +2413,11 @@ if run_full or run_sma:
                 st.sidebar.warning(f"⚠️ Results shown but DB save failed: {db_err}")
 
             try:
-                from scan_snapshot import save_scan_snapshot
+                from scan_snapshot import save_scan_snapshot, _get_github_config
                 save_scan_snapshot(st.session_state, publish_remote=True, scan_source="Full Scanner")
+                _gh_tok, _, _ = _get_github_config()
+                if not _gh_tok and not database.is_postgres_active():
+                    st.sidebar.info("ℹ️ Shared with users on this server. To sync across other PCs/reboots while Neon is over quota, add `GITHUB_TOKEN` to Streamlit Secrets / `.env`.")
             except Exception as _snap_save_err:
                 print(f"Snapshot save warning: {_snap_save_err}")
             

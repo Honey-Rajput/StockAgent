@@ -6,6 +6,7 @@ when Neon PostgreSQL exceeds its quota or ephemeral cloud SQLite starts empty.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import threading
@@ -16,12 +17,89 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytz
+import requests
 
 
 SNAPSHOT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "last_scan_snapshot.json")
+_DEFAULT_GH_REPO = "Honey-Rajput/StockAgent"
+_DEFAULT_GH_BRANCH = "main"
+_GH_SNAPSHOT_REPO_PATH = "vdu_scanner/last_scan_snapshot.json"
 _SHARED_MEM_LOCK = threading.Lock()
 _SHARED_MEM_SNAPSHOT: dict[str, Any] | None = None
 _SHARED_MEM_TS: float = 0.0
+_LAST_PUBLISH_RESULT: dict[str, Any] = {"neon": False, "github": False, "has_token": False, "ts": 0.0}
+
+
+def _get_secret_or_env(key: str, default: str = "") -> str:
+    val = os.getenv(key)
+    if not val:
+        try:
+            import streamlit as st
+            if hasattr(st, "secrets"):
+                val = st.secrets.get(key)
+        except Exception:
+            pass
+    return str(val or default).strip()
+
+
+def _get_github_config() -> tuple[str, str, str]:
+    token = _get_secret_or_env("GITHUB_TOKEN") or _get_secret_or_env("GH_TOKEN")
+    repo = _get_secret_or_env("GITHUB_REPO", _DEFAULT_GH_REPO)
+    branch = _get_secret_or_env("GITHUB_BRANCH", _DEFAULT_GH_BRANCH)
+    return token, repo, branch
+
+
+def get_last_publish_status() -> dict[str, Any]:
+    return dict(_LAST_PUBLISH_RESULT)
+
+
+def _publish_snapshot_to_github(serialized: str, scan_date: str) -> bool:
+    token, repo, branch = _get_github_config()
+    if not token or not repo:
+        return False
+    api_url = f"https://api.github.com/repos/{repo}/contents/{_GH_SNAPSHOT_REPO_PATH}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    try:
+        sha = None
+        get_resp = requests.get(api_url, headers=headers, params={"ref": branch}, timeout=8)
+        if get_resp.status_code == 200:
+            sha = get_resp.json().get("sha")
+        body: dict[str, Any] = {
+            "message": f"chore(scan): shared full scan snapshot {scan_date or ''} [skip ci]".strip(),
+            "content": base64.b64encode(serialized.encode("utf-8")).decode("ascii"),
+            "branch": branch,
+        }
+        if sha:
+            body["sha"] = sha
+        put_resp = requests.put(api_url, headers=headers, json=body, timeout=15)
+        if put_resp.status_code in (200, 201):
+            return True
+        print(f"GitHub snapshot publish returned HTTP {put_resp.status_code}: {put_resp.text[:200]}")
+        return False
+    except Exception as exc:
+        print(f"GitHub snapshot publish failed: {exc}")
+        return False
+
+
+def _fetch_snapshot_from_github() -> tuple[dict[str, Any] | None, str]:
+    """Fetch latest public `last_scan_snapshot.json` from GitHub raw URL (no token required)."""
+    _, repo, branch = _get_github_config()
+    if not repo:
+        return None, ""
+    raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{_GH_SNAPSHOT_REPO_PATH}"
+    try:
+        resp = requests.get(raw_url, params={"t": int(time.time() // 30)}, timeout=6)
+        if resp.status_code == 200 and resp.text:
+            data = json.loads(resp.text)
+            if isinstance(data, dict) and data:
+                return data, resp.text
+    except Exception as exc:
+        print(f"GitHub snapshot fetch skipped: {exc}")
+    return None, ""
 
 _SNAPSHOT_LIST_KEYS: tuple[str, ...] = (
     "scan_results",
@@ -123,17 +201,29 @@ def save_scan_snapshot(
             pass
 
         if publish_remote:
+            token, _, _ = _get_github_config()
+
             def _push_remote():
+                neon_ok = False
+                gh_ok = False
                 try:
                     import database
-                    database.save_shared_scan_snapshot(
+                    neon_ok = bool(database.save_shared_scan_snapshot(
                         scan_date=str(payload["scan_results_date"]),
                         total_scanned=int(payload["total_scanned"]),
                         updated_at=now_ts,
                         payload_json=serialized,
-                    )
+                    ))
                 except Exception as exc:
-                    print(f"Remote shared snapshot publish error (non-fatal): {exc}")
+                    print(f"Remote Neon snapshot publish error (non-fatal): {exc}")
+                if token:
+                    gh_ok = _publish_snapshot_to_github(serialized, str(payload["scan_results_date"]))
+                _LAST_PUBLISH_RESULT.update({
+                    "neon": neon_ok,
+                    "github": gh_ok,
+                    "has_token": bool(token),
+                    "ts": now_ts,
+                })
 
             threading.Thread(target=_push_remote, daemon=True).start()
         return True
@@ -221,42 +311,64 @@ def sync_session_with_latest_scan(
             "origin": best_origin,
         }
 
-    # 2. Rate-limited cross-system Neon PostgreSQL check
+    # 2. Rate-limited cross-system sync (Neon PostgreSQL first, then GitHub raw snapshot fallback)
     if check_remote:
         now = time.time()
         last_check = float(session_state.get("_last_remote_sync_check") or 0.0)
         if now - last_check >= remote_check_interval_sec:
             session_state["_last_remote_sync_check"] = now
+            remote_snap: dict[str, Any] | None = None
+            raw_payload = ""
+            remote_ts = 0.0
+            origin_label = "Cloud Sync"
             try:
                 import database
                 meta = database.get_shared_scan_snapshot_meta()
-                remote_ts = float(meta["updated_at"]) if meta else 0.0
-                if remote_ts > cur_ts:
+                meta_ts = float(meta["updated_at"]) if meta else 0.0
+                if meta_ts > cur_ts:
                     remote_row = database.get_shared_scan_snapshot()
                     raw_payload = (remote_row or {}).get("payload") or ""
-                    remote_snap = json.loads(raw_payload) if raw_payload else {}
-                    if isinstance(remote_snap, dict) and remote_snap:
-                        # Also persist locally so other sessions on this machine load instantly
-                        if target == SNAPSHOT_PATH:
-                            try:
-                                tmp_target = f"{target}.tmp"
-                                with open(tmp_target, "w", encoding="utf-8") as fh:
-                                    fh.write(raw_payload)
-                                os.replace(tmp_target, target)
-                                with _SHARED_MEM_LOCK:
-                                    _SHARED_MEM_SNAPSHOT = remote_snap
-                                    _SHARED_MEM_TS = remote_ts
-                            except Exception:
-                                pass
-                        _apply_snapshot_to_session(session_state, remote_snap, remote_ts, label_suffix="Synced from Cloud")
-                        return {
-                            "scan_date": str(remote_snap.get("scan_results_date") or ""),
-                            "total_scanned": int(remote_snap.get("total_scanned") or 0),
-                            "saved_at": str(remote_snap.get("saved_at") or ""),
-                            "origin": "Cloud Sync",
-                        }
+                    parsed = json.loads(raw_payload) if raw_payload else {}
+                    if isinstance(parsed, dict) and parsed:
+                        remote_snap = parsed
+                        remote_ts = meta_ts
             except Exception as exc:
-                print(f"Remote scan sync check skipped: {exc}")
+                print(f"Remote Neon scan sync check skipped: {exc}")
+
+            # Fallback: public raw GitHub snapshot (works even when Neon is over quota)
+            if remote_snap is None:
+                gh_snap, gh_raw = _fetch_snapshot_from_github()
+                if gh_snap:
+                    gh_ts = float(gh_snap.get("saved_at_ts") or 0.0)
+                    gh_date = str(gh_snap.get("scan_results_date") or "").strip()
+                    cur_date = str(session_state.get("scan_results_date") or "").strip()
+                    is_newer = (gh_ts > cur_ts) if gh_ts > 0 else (bool(gh_date) and gh_date > cur_date)
+                    if is_newer:
+                        remote_snap = gh_snap
+                        raw_payload = gh_raw
+                        remote_ts = gh_ts if gh_ts > cur_ts else time.time()
+                        origin_label = "GitHub Sync"
+
+            if remote_snap is not None and raw_payload:
+                # Also persist locally so other sessions on this machine load instantly
+                if target == SNAPSHOT_PATH:
+                    try:
+                        tmp_target = f"{target}.tmp"
+                        with open(tmp_target, "w", encoding="utf-8") as fh:
+                            fh.write(raw_payload)
+                        os.replace(tmp_target, target)
+                        with _SHARED_MEM_LOCK:
+                            _SHARED_MEM_SNAPSHOT = remote_snap
+                            _SHARED_MEM_TS = remote_ts
+                    except Exception:
+                        pass
+                _apply_snapshot_to_session(session_state, remote_snap, remote_ts, label_suffix=origin_label)
+                return {
+                    "scan_date": str(remote_snap.get("scan_results_date") or ""),
+                    "total_scanned": int(remote_snap.get("total_scanned") or 0),
+                    "saved_at": str(remote_snap.get("saved_at") or ""),
+                    "origin": origin_label,
+                }
 
     return None
 

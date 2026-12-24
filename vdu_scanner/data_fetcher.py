@@ -843,17 +843,18 @@ def parse_nse_delivery_csv(csv_text: str) -> dict[str, dict]:
         return {}
 
 
-def _fetch_nse_bhavcopy_text(url: str, session: requests.Session, headers: dict) -> str:
+def _fetch_nse_bhavcopy_text(url: str, session: requests.Session | None, headers: dict) -> str:
     """Fetch NSE bhavdata CSV text via `requests`, falling back to `curl_cffi` TLS impersonation."""
     try:
-        resp = session.get(url, headers=headers, timeout=6)
+        client = session or requests
+        resp = client.get(url, headers=headers, timeout=4)
         if resp.status_code == 200 and "DELIV_PER" in resp.text[:400].upper():
             return resp.text
     except Exception as exc:
         logger.debug("requests delivery fetch failed for %s: %s", url, exc)
     try:
         from curl_cffi import requests as cffi_requests
-        resp2 = cffi_requests.get(url, headers=headers, impersonate="chrome120", timeout=8)
+        resp2 = cffi_requests.get(url, headers=headers, impersonate="chrome120", timeout=5)
         if resp2.status_code == 200 and "DELIV_PER" in resp2.text[:400].upper():
             return resp2.text
     except Exception as exc2:
@@ -865,14 +866,9 @@ def _fetch_nse_bhavcopy_text(url: str, session: requests.Session, headers: dict)
 def fetch_nse_delivery_history(days: int = 3, max_lookback_days: int = 12) -> dict:
     """
     Fetch the latest `days` trading days of official NSE daily delivery % bhavcopy
-    (`sec_bhavdata_full_DDMMYYYY.csv`). Returns:
-      {
-        "date": "YYYY-MM-DD",          # latest available trading day
-        "dates": ["d1", "d2", "d3"],   # chronological oldest -> newest
-        "data": {SYM: {"deliv_pct": ..., "deliv_qty": ...}},  # latest day
-        "history": {SYM: [{"date": ..., "deliv_pct": ..., "deliv_qty": ...}, ...]},
-      }
+    (`sec_bhavdata_full_DDMMYYYY.csv`) in parallel for fast refresh.
     """
+    from concurrent.futures import ThreadPoolExecutor
     from datetime import datetime, timedelta
     import pytz
 
@@ -890,31 +886,44 @@ def fetch_nse_delivery_history(days: int = 3, max_lookback_days: int = 12) -> di
         "https://archives.nseindia.com/products/content/sec_bhavdata_full_{d}.csv",
     )
     now_ist = datetime.now(pytz.timezone("Asia/Kolkata"))
-    session = requests.Session()
-    collected: list[tuple[str, dict[str, dict]]] = []
 
+    candidates: list[tuple[str, str]] = []
     for offset in range(max_lookback_days + 1):
-        if len(collected) >= days:
-            break
         cand = now_ist - timedelta(days=offset)
         if cand.weekday() >= 5:
             continue
-        date_tag = cand.strftime("%d%m%Y")
-        date_iso = cand.strftime("%Y-%m-%d")
+        candidates.append((cand.strftime("%Y-%m-%d"), cand.strftime("%d%m%Y")))
+
+    def _fetch_one(pair: tuple[str, str]) -> tuple[str, dict[str, dict]] | None:
+        date_iso, date_tag = pair
         for url_tmpl in base_urls:
-            txt = _fetch_nse_bhavcopy_text(url_tmpl.format(d=date_tag), session, headers)
+            txt = _fetch_nse_bhavcopy_text(url_tmpl.format(d=date_tag), None, headers)
             if txt:
                 parsed = parse_nse_delivery_csv(txt)
                 if len(parsed) >= 100:
-                    collected.append((date_iso, parsed))
-                    logger.info("Loaded NSE delivery data for %s (%d symbols).", date_iso, len(parsed))
-                    break
+                    return (date_iso, parsed)
+        return None
+
+    collected: list[tuple[str, dict[str, dict]]] = []
+    # Fetch in small parallel batches (starts with the most recent `days` weekdays)
+    idx = 0
+    batch_size = max(days, 3)
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        while len(collected) < days and idx < len(candidates):
+            batch = candidates[idx:idx + batch_size]
+            idx += batch_size
+            for res in executor.map(_fetch_one, batch):
+                if res is not None:
+                    collected.append(res)
+                    logger.info("Loaded NSE delivery data for %s (%d symbols).", res[0], len(res[1]))
+                    if len(collected) >= days:
+                        break
 
     if not collected:
         return {"date": "", "dates": [], "data": {}, "history": {}}
 
-    # Reverse to chronological order (oldest -> newest)
-    collected.reverse()
+    # Sort chronologically (oldest -> newest)
+    collected.sort(key=lambda item: item[0])
     dates = [d for d, _ in collected]
     latest_date, latest_data = collected[-1]
     history: dict[str, list[dict]] = {}

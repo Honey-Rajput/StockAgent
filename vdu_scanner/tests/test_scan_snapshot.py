@@ -134,3 +134,22 @@ def test_sync_session_with_latest_scan_local_and_cloud(tmp_path):
         assert user_b["scan_results"] == [{"symbol": "BEL", "cmp": 330.0}]
         assert user_b["total_scanned"] == 1490
         assert user_b["_synced_scan_ts"] == future_ts
+
+    # Fallback: GitHub raw snapshot sync when Neon returns None (e.g. quota exceeded)
+    gh_ts = future_ts + 60.0
+    gh_payload = {
+        "scan_results_date": "2026-12-25",
+        "total_scanned": 1495,
+        "saved_at_ts": gh_ts,
+        "saved_at": "2026-12-25 04:00:00 PM",
+        "scan_source": "Full Scanner",
+        "scan_results": [{"symbol": "TCS", "cmp": 4100.0}],
+    }
+    with patch("database.get_shared_scan_snapshot_meta", return_value=None), \
+         patch("scan_snapshot._fetch_snapshot_from_github", return_value=(gh_payload, json.dumps(gh_payload))):
+        info_gh = sync_session_with_latest_scan(user_b, path=str(snap_file), check_remote=True, remote_check_interval_sec=0.0)
+        assert info_gh is not None
+        assert info_gh["origin"] == "GitHub Sync"
+        assert user_b["scan_results"] == [{"symbol": "TCS", "cmp": 4100.0}]
+        assert user_b["total_scanned"] == 1495
+        assert user_b["_synced_scan_ts"] == gh_ts

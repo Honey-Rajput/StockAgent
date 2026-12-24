@@ -9,6 +9,9 @@ Full-universe (NSE Top 1000/1500) scanners for:
 
 from __future__ import annotations
 
+import threading
+import time
+
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -77,6 +80,23 @@ def compute_volume_ramp_metrics(df: pd.DataFrame) -> dict | None:
     tail_vols = vol[-min(4, len(vol)):]
     vol_trail = " → ".join(_fmt_vol(float(v)) for v in tail_vols)
 
+    # Trend / 30 SMA & 50 SMA classification
+    sma_30 = float(np.mean(close[-30:])) if len(close) >= 30 else None
+    sma_50 = float(np.mean(close[-50:])) if len(close) >= 50 else None
+    sma_30_prev5 = float(np.mean(close[-35:-5])) if len(close) >= 35 else None
+    sma_30_rising = bool(sma_30 is not None and sma_30_prev5 is not None and sma_30 > sma_30_prev5)
+    above_30sma = bool(sma_30 is not None and cmp_val >= sma_30)
+    above_50sma = bool(sma_50 is not None and cmp_val >= sma_50)
+    pct_vs_30sma = round(((cmp_val - sma_30) / sma_30) * 100.0, 2) if (sma_30 and sma_30 > 0) else None
+    if sma_30 is None:
+        trend_label = "—"
+    elif above_30sma and (sma_30_rising or above_50sma):
+        trend_label = "🟢 Uptrend"
+    elif above_30sma:
+        trend_label = "🟡 Above 30 SMA"
+    else:
+        trend_label = "🔴 Downtrend"
+
     return {
         "cmp": round(cmp_val, 2),
         "day_change_pct": day_chg_pct,
@@ -87,6 +107,13 @@ def compute_volume_ramp_metrics(df: pd.DataFrame) -> dict | None:
         "consec_vol_days": int(consec_days),
         "vol_step_pct": vol_step_pct,
         "vol_trail": vol_trail,
+        "sma_30": round(sma_30, 2) if sma_30 is not None else None,
+        "sma_50": round(sma_50, 2) if sma_50 is not None else None,
+        "pct_vs_30sma": pct_vs_30sma,
+        "above_30sma": above_30sma,
+        "above_50sma": above_50sma,
+        "sma_30_rising": sma_30_rising,
+        "trend_label": trend_label,
     }
 
 
@@ -169,12 +196,14 @@ def compute_tab_rank_score(row: dict, tab_kind: str) -> float:
     sqz = str(row.get("sqz_state", ""))
 
     if tab_kind == "volume":
-        s_streak = min(30.0, consec * 6.0)
-        s_vol = min(25.0, max(0.0, (vr20 - 1.0) * 10.0))
-        s_price = 15.0 if chg >= 3.0 else (10.0 if chg >= 1.0 else (5.0 if chg > 0.0 else 0.0))
-        s_pp = 15.0 if is_pp else min(10.0, pp_cnt * 2.0)
+        s_streak = min(28.0, consec * 5.5)
+        s_vol = min(22.0, max(0.0, (vr20 - 1.0) * 9.0))
+        s_price = 12.0 if chg >= 3.0 else (8.0 if chg >= 1.0 else (4.0 if chg > 0.0 else 0.0))
+        s_pp = 13.0 if is_pp else min(9.0, pp_cnt * 1.8)
         s_dna = min(10.0, burst * 0.5) + min(5.0, up_dots * 2.5)
-        total = s_streak + s_vol + s_price + s_pp + s_dna
+        t_lbl = str(row.get("trend_label", ""))
+        s_trend = 10.0 if "Uptrend" in t_lbl else (6.0 if row.get("above_30sma") else 0.0)
+        total = s_streak + s_vol + s_price + s_pp + s_dna + s_trend
     elif tab_kind == "nr_low":
         if is_nr7 and sqz == "🟡 Low Sqz":
             s_sqz = 35.0
@@ -261,9 +290,51 @@ def rank_and_sort_rows(rows: list[dict], tab_kind: str, sort_by: str) -> list[di
 # Shared UI / Table Helpers
 # ---------------------------------------------------------------------------
 
+def filter_increasing_volume_by_trend(
+    rows: list[dict],
+    trend_mode: str,
+    max_downtrend: int = 10,
+) -> list[dict]:
+    """
+    Filter ranked Increasing Volume rows by trend / 30 SMA status.
+    Default mode `"Above 30 SMA (+ Top 10 Downtrend)"` keeps ALL matching
+    Uptrend / Above 30 SMA stocks plus up to `max_downtrend` top downtrend rows.
+    """
+    def _is_above(r: dict) -> bool:
+        lbl = str(r.get("trend_label", ""))
+        return bool(r.get("above_30sma")) or ("Uptrend" in lbl) or ("Above 30 SMA" in lbl)
+
+    def _is_uptrend(r: dict) -> bool:
+        return "Uptrend" in str(r.get("trend_label", ""))
+
+    def _is_downtrend(r: dict) -> bool:
+        return "Downtrend" in str(r.get("trend_label", ""))
+
+    if trend_mode == "Uptrend Only":
+        out = [r for r in rows if _is_uptrend(r)]
+    elif trend_mode == "Uptrend / Above 30 SMA Only":
+        out = [r for r in rows if _is_above(r)]
+    elif trend_mode == "Downtrend Only":
+        out = [r for r in rows if _is_downtrend(r)]
+    elif trend_mode == "Above 30 SMA (+ Top 10 Downtrend)":
+        up_rows = [r for r in rows if not _is_downtrend(r)]
+        down_rows = [r for r in rows if _is_downtrend(r)][:max(0, int(max_downtrend))]
+        out = up_rows + down_rows
+    else:  # "All Trends"
+        out = list(rows)
+
+    for rank_num, r in enumerate(out, 1):
+        r["rank"] = rank_num
+    return out
+
+
 _SHARED_CACHE_KEY = "_all_universe_vol_sqz_rows"
 _SHARED_DELIV_DATE_KEY = "_all_universe_deliv_date"
 _SHARED_DELIV_DATES_KEY = "_all_universe_deliv_dates"
+_GLOBAL_UNIVERSE_LOCK = threading.Lock()
+_GLOBAL_UNIVERSE_CACHE: dict = {"rows": None, "ts": 0.0, "deliv_date": "", "deliv_dates": [], "scan_sec": 0.0}
+_GLOBAL_UNIVERSE_TTL = 900.0  # 15 minutes shared across ALL users on the server
+_DELIV_ENRICH_RETRY_TTL = 600.0  # Don't hammer NSE on every filter click if unavailable
 
 
 def format_delivery_trail(entries: list[dict] | None) -> tuple[str, bool]:
@@ -319,32 +390,80 @@ def attach_delivery_metrics(rows: list[dict], delivery_bundle: dict | None) -> l
 
 
 def _get_universe_rows(refresh_clicked: bool = False) -> list[dict]:
-    """Return cached full-universe scan rows, computing once per session or on refresh."""
+    """
+    Return cached full-universe scan rows shared across all sessions on the server.
+    - First load / new user session: instant (<0.1s) when global cache is warm.
+    - Clicking Refresh: forces fresh OHLCV + parallel 3-day NSE delivery fetch.
+    """
+    now = time.time()
     if refresh_clicked:
         try:
             fetch_nse_delivery_history.clear()
         except Exception:
             pass
+    else:
+        # Serve from fast process-wide cache if fresh (avoids rescanning per user/reload)
+        with _GLOBAL_UNIVERSE_LOCK:
+            g_rows = _GLOBAL_UNIVERSE_CACHE.get("rows")
+            g_ts = float(_GLOBAL_UNIVERSE_CACHE.get("ts") or 0.0)
+            if g_rows and (now - g_ts) < _GLOBAL_UNIVERSE_TTL:
+                st.session_state[_SHARED_CACHE_KEY] = g_rows
+                st.session_state[_SHARED_DELIV_DATE_KEY] = _GLOBAL_UNIVERSE_CACHE.get("deliv_date", "")
+                st.session_state[_SHARED_DELIV_DATES_KEY] = list(_GLOBAL_UNIVERSE_CACHE.get("deliv_dates") or [])
+                return g_rows
+
     if refresh_clicked or _SHARED_CACHE_KEY not in st.session_state:
-        with st.spinner("Syncing latest prices & scanning all NSE Top-1000/1500 stocks..."):
+        t0 = time.time()
+        with st.spinner("Syncing latest prices & 3-day NSE delivery % for Top-1000/1500 stocks..."):
             base_rows = scan_all_stocks_volume_and_squeeze(force_sync=refresh_clicked)
             try:
                 deliv_bundle = fetch_nse_delivery_history(days=3)
             except Exception:
                 deliv_bundle = {"date": "", "dates": [], "data": {}, "history": {}}
-            st.session_state[_SHARED_CACHE_KEY] = attach_delivery_metrics(base_rows, deliv_bundle)
-            st.session_state[_SHARED_DELIV_DATE_KEY] = str(deliv_bundle.get("date") or "")
-            st.session_state[_SHARED_DELIV_DATES_KEY] = list(deliv_bundle.get("dates") or [])
+            enriched = attach_delivery_metrics(base_rows, deliv_bundle)
+            d_date = str(deliv_bundle.get("date") or "")
+            d_dates = list(deliv_bundle.get("dates") or [])
+            elapsed = round(time.time() - t0, 1)
+
+            st.session_state[_SHARED_CACHE_KEY] = enriched
+            st.session_state[_SHARED_DELIV_DATE_KEY] = d_date
+            st.session_state[_SHARED_DELIV_DATES_KEY] = d_dates
+            st.session_state["_vr_last_deliv_try_ts"] = time.time()
+            st.session_state["_vr_last_scan_sec"] = elapsed
+
+            with _GLOBAL_UNIVERSE_LOCK:
+                _GLOBAL_UNIVERSE_CACHE.update({
+                    "rows": enriched,
+                    "ts": time.time(),
+                    "deliv_date": d_date,
+                    "deliv_dates": d_dates,
+                    "scan_sec": elapsed,
+                })
     else:
-        # Auto-enrich cached session rows if 3-day delivery trail wasn't loaded yet
+        # Auto-enrich cached rows at most once per 10 min (never slow down filter clicks)
         cached = st.session_state.get(_SHARED_CACHE_KEY, [])
-        if cached and not any("→" in str(r.get("delivery_trail") or "") for r in cached[:20]):
+        last_try = float(st.session_state.get("_vr_last_deliv_try_ts") or 0.0)
+        needs_trend = bool(cached and "trend_label" not in cached[0])
+        needs_deliv = bool(cached and not any("→" in str(r.get("delivery_trail") or "") for r in cached[:20]))
+        if needs_trend:
+            return _get_universe_rows(refresh_clicked=True)
+        if needs_deliv and (now - last_try) >= _DELIV_ENRICH_RETRY_TTL:
+            st.session_state["_vr_last_deliv_try_ts"] = now
             try:
                 deliv_bundle = fetch_nse_delivery_history(days=3)
                 if deliv_bundle.get("data"):
-                    st.session_state[_SHARED_CACHE_KEY] = attach_delivery_metrics(cached, deliv_bundle)
-                    st.session_state[_SHARED_DELIV_DATE_KEY] = str(deliv_bundle.get("date") or "")
-                    st.session_state[_SHARED_DELIV_DATES_KEY] = list(deliv_bundle.get("dates") or [])
+                    enriched = attach_delivery_metrics(cached, deliv_bundle)
+                    d_date = str(deliv_bundle.get("date") or "")
+                    d_dates = list(deliv_bundle.get("dates") or [])
+                    st.session_state[_SHARED_CACHE_KEY] = enriched
+                    st.session_state[_SHARED_DELIV_DATE_KEY] = d_date
+                    st.session_state[_SHARED_DELIV_DATES_KEY] = d_dates
+                    with _GLOBAL_UNIVERSE_LOCK:
+                        _GLOBAL_UNIVERSE_CACHE.update({
+                            "rows": enriched,
+                            "deliv_date": d_date,
+                            "deliv_dates": d_dates,
+                        })
             except Exception:
                 pass
     return st.session_state.get(_SHARED_CACHE_KEY, [])
@@ -401,6 +520,19 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
         vr_col = "#00e676" if vr20 >= 2.0 else ("#38bdf8" if vr20 >= 1.3 else "#cbd5e1")
 
         if mode == "volume":
+            t_lbl = str(r.get("trend_label") or "—")
+            pct30 = r.get("pct_vs_30sma")
+            if "Uptrend" in t_lbl:
+                t_col = "#00e676"
+            elif "Above 30 SMA" in t_lbl:
+                t_col = "#fbbf24"
+            elif "Downtrend" in t_lbl:
+                t_col = "#f87171"
+            else:
+                t_col = "#64748b"
+            pct30_txt = f'<div style="font-size:0.69rem;color:#94a3b8;">{pct30:+.1f}% vs 30SMA</div>' if pct30 is not None else ""
+            trend_cell = f'<td style="padding:8px;text-align:center;font-weight:700;color:{t_col};white-space:nowrap;">{t_lbl}{pct30_txt}</td>'
+
             deliv_val = r.get("delivery_pct")
             if deliv_val is not None:
                 d_f = float(deliv_val)
@@ -420,6 +552,7 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
                 deliv_trail_cell = '<td style="padding:8px;text-align:center;color:#64748b;">—</td>'
 
             mid_cells = (
+                f'{trend_cell}'
                 f'<td style="padding:8px;text-align:center;font-weight:800;color:{consec_col};">{consec}d ↑</td>'
                 f'<td style="padding:8px;text-align:right;color:#e2e8f0;font-weight:600;">{_fmt_vol(r["curr_vol"])}</td>'
                 f'<td style="padding:8px;text-align:right;color:#94a3b8;">{_fmt_vol(r["avg_vol_20"])}</td>'
@@ -461,6 +594,7 @@ def _render_universe_table(rows: list[dict], mode: str) -> None:
 
     if mode == "volume":
         mid_headers = (
+            '<th style="padding:10px 8px;text-align:center;color:#00e676;">Trend / 30 SMA</th>'
             '<th style="padding:10px 8px;text-align:center;color:#00e676;">Consec Days ↑</th>'
             '<th style="padding:10px 8px;text-align:right;">Today Vol</th>'
             '<th style="padding:10px 8px;text-align:right;">20d Avg Vol</th>'
@@ -552,12 +686,25 @@ def render_increasing_volume() -> None:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         refresh = st.button("🔄 Refresh", key="vr_refresh_btn", use_container_width=True)
 
-    f_col1, f_col2, f_col3 = st.columns([2.2, 1.3, 1.2])
+    f_col1, f_col2, f_col3, f_col4 = st.columns([1.8, 2.0, 1.1, 1.0])
     with f_col1:
         search_q = st.text_input("🔍 Search Symbol / Sector:", "", placeholder="e.g. BEL, PHARMA...", key="vr_search").strip().upper()
     with f_col2:
-        min_deliv = st.number_input("Min Delivery % (0=All):", min_value=0.0, max_value=100.0, value=0.0, step=5.0, key="vr_min_deliv")
+        trend_mode = st.selectbox(
+            "Trend / 30 SMA Filter:",
+            [
+                "Above 30 SMA (+ Top 10 Downtrend)",
+                "Uptrend / Above 30 SMA Only",
+                "Uptrend Only",
+                "All Trends",
+                "Downtrend Only",
+            ],
+            index=0,
+            key="vr_trend_mode",
+        )
     with f_col3:
+        min_deliv = st.number_input("Min Delivery % (0=All):", min_value=0.0, max_value=100.0, value=0.0, step=5.0, key="vr_min_deliv")
+    with f_col4:
         top_n = st.selectbox("Show Rows:", [50, 100, 250, 500], index=1, key="vr_topn")
 
     all_rows = _get_universe_rows(refresh)
@@ -573,15 +720,18 @@ def render_increasing_volume() -> None:
         matched = [r for r in matched if r.get("delivery_pct") is not None and float(r["delivery_pct"]) >= float(min_deliv)]
 
     matched = rank_and_sort_rows(matched, tab_kind="volume", sort_by=sort_by)
+    matched = filter_increasing_volume_by_trend(matched, trend_mode=trend_mode, max_downtrend=10)
 
     deliv_date = str(st.session_state.get(_SHARED_DELIV_DATE_KEY) or "")
     deliv_dates = list(st.session_state.get(_SHARED_DELIV_DATES_KEY) or [])
     has_deliv = sum(1 for r in matched if r.get("delivery_pct") is not None)
     high_deliv = sum(1 for r in matched if r.get("delivery_pct") is not None and float(r["delivery_pct"]) >= 50.0)
+    above_30_cnt = sum(1 for r in matched if r.get("above_30sma") or "Uptrend" in str(r.get("trend_label", "")))
+    down_cnt = sum(1 for r in matched if "Downtrend" in str(r.get("trend_label", "")))
 
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Stocks Found", len(matched), f"of {len(all_rows)} scanned")
-    k2.metric("4+ Day Vol Streak", sum(1 for r in matched if r["consec_vol_days"] >= 4))
+    k2.metric("Above 30 SMA", above_30_cnt, f"{down_cnt} downtrend")
     k3.metric("Vol ≥ 2x Avg", sum(1 for r in matched if r["vol_vs_20"] >= 2.0))
     k4.metric("Delivery ≥ 50%", high_deliv if has_deliv else "—")
     k5.metric("Pocket Pivots Today", sum(1 for r in matched if r.get("is_pocket_pivot")))
@@ -593,9 +743,11 @@ def render_increasing_volume() -> None:
         deliv_note = f" | NSE Delivery % date: **{deliv_date}**"
     else:
         deliv_note = " | NSE Delivery % unavailable (network/NSE block)"
+    scan_sec = st.session_state.get("_vr_last_scan_sec") or _GLOBAL_UNIVERSE_CACHE.get("scan_sec") or 0
+    speed_note = f" | Cache scan: {scan_sec:.1f}s" if scan_sec else ""
     st.caption(
-        f"Showing **{len(disp)}** of **{len(matched)}** stocks with ≥ {min_consec} consecutive rising volume days "
-        f"and Vol ≥ {min_ratio:.1f}x 20d avg{deliv_note}."
+        f"Showing **{len(disp)}** of **{len(matched)}** stocks ({trend_mode}) with ≥ {min_consec} consecutive rising volume days "
+        f"and Vol ≥ {min_ratio:.1f}x 20d avg{deliv_note}{speed_note}."
     )
     if not disp:
         st.info("No stocks matched. Try lowering Min Consec Days to 2 or Min Vol / 20d Avg to 1.0.")

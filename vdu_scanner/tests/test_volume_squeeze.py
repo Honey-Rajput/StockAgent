@@ -6,6 +6,7 @@ import pandas as pd
 from tabs.tab_volume_squeeze import (
     attach_delivery_metrics,
     compute_volume_ramp_metrics,
+    filter_increasing_volume_by_trend,
     format_delivery_trail,
     scan_all_stocks_volume_and_squeeze,
     compute_tab_rank_score,
@@ -155,4 +156,44 @@ def test_parse_nse_delivery_csv_and_attach_sort():
     rel = next(r for r in enriched_3d if r["symbol"] == "RELIANCE")
     assert rel["delivery_trail"] == "41.2% → 48.5% → 62.5%"
     assert rel["delivery_rising_3d"] is True
+
+
+def test_trend_30sma_detection_and_top10_downtrend_filter():
+    # Uptrend stock: 60 bars rising steadily
+    up_closes = [100.0 + i * 1.5 for i in range(60)]
+    up_df = _make_df(up_closes, [100_000] * 57 + [130_000, 170_000, 220_000])
+    up_m = compute_volume_ramp_metrics(up_df)
+    assert up_m is not None
+    assert up_m["above_30sma"] is True
+    assert up_m["trend_label"] == "🟢 Uptrend"
+    assert up_m["pct_vs_30sma"] > 0
+
+    # Downtrend stock: 60 bars falling steadily
+    dn_closes = [200.0 - i * 1.5 for i in range(60)]
+    dn_df = _make_df(dn_closes, [100_000] * 57 + [130_000, 170_000, 220_000])
+    dn_m = compute_volume_ramp_metrics(dn_df)
+    assert dn_m is not None
+    assert dn_m["above_30sma"] is False
+    assert dn_m["trend_label"] == "🔴 Downtrend"
+    assert dn_m["pct_vs_30sma"] < 0
+
+    # Default filter keeps ALL above-30SMA rows + up to 10 downtrend rows
+    rows = [
+        {"symbol": f"UP{i}", "trend_label": "🟢 Uptrend", "above_30sma": True, "rank_score": 80 - i}
+        for i in range(3)
+    ] + [
+        {"symbol": f"AB{i}", "trend_label": "🟡 Above 30 SMA", "above_30sma": True, "rank_score": 70 - i}
+        for i in range(2)
+    ] + [
+        {"symbol": f"DN{i}", "trend_label": "🔴 Downtrend", "above_30sma": False, "rank_score": 60 - i}
+        for i in range(15)
+    ]
+    mixed = filter_increasing_volume_by_trend(rows, "Above 30 SMA (+ Top 10 Downtrend)", max_downtrend=10)
+    assert len(mixed) == 15  # 3 uptrend + 2 above 30 SMA + 10 downtrend
+    assert sum(1 for r in mixed if "Downtrend" in r["trend_label"]) == 10
+    assert [r["rank"] for r in mixed] == list(range(1, 16))
+
+    only_above = filter_increasing_volume_by_trend(rows, "Uptrend / Above 30 SMA Only")
+    assert len(only_above) == 5
+    assert all("Downtrend" not in r["trend_label"] for r in only_above)
 
