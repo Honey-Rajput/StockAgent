@@ -1483,11 +1483,13 @@ vcp_max_tightness = 7.0
 above_50dma_only = st.sidebar.checkbox(
     "Above 50 DMA Only",
     value=False,
+    key="vdu_above_50dma_only",
     help="If checked, only lists breakout stocks trading above their 50-day Simple Moving Average"
 )
 above_200dma_only = st.sidebar.checkbox(
     "Above 200 DMA Only",
     value=False,
+    key="vdu_above_200dma_only",
     help="If checked, only lists breakout stocks trading above their 200-day Simple Moving Average"
 )
 

@@ -84,16 +84,31 @@ def _run_quick_live_vdu_scan() -> list[dict]:
 
     min_vr = float(st.session_state.get("vdu_min_vol_ratio_v10", MIN_VOLUME_RATIO))
     min_pc = float(st.session_state.get("vdu_min_price_chg_v10", MIN_PRICE_CHANGE))
-    dry_rng = st.session_state.get("dry_zone_range", (DRY_ZONE_MIN_DAYS, DRY_ZONE_MAX_DAYS))
+    dry_rng = st.session_state.get("vdu_dry_zone_range_v6", (DRY_ZONE_MIN_DAYS, DRY_ZONE_MAX_DAYS))
     min_dry, max_dry = int(dry_rng[0]), int(dry_rng[1])
+    min_spikes = int(st.session_state.get("vdu_min_dry_spikes_v10", 9))
+    min_score = float(st.session_state.get("vdu_min_signal_str_v10", 60))
+    above_50_only = bool(st.session_state.get("vdu_above_50dma_only", False))
+    above_200_only = bool(st.session_state.get("vdu_above_200dma_only", False))
 
     hits = []
     for sym in syms:
         df = bulk.get(sym)
         if df is None or len(df) < 50:
             continue
-        res = scan_stock(sym, df, min_dry_days=min_dry, max_dry_days=max_dry, min_volume_ratio=min_vr, min_price_change=min_pc)
-        if res:
+        res = scan_stock(
+            sym, df,
+            min_dry_days=min_dry,
+            max_dry_days=max_dry,
+            min_volume_ratio=min_vr,
+            min_price_change=min_pc,
+            min_dry_spikes=min_spikes,
+        )
+        if res and float(res.get("signal_strength", 0.0)) >= min_score:
+            if above_50_only and not res.get("above_50dma", False):
+                continue
+            if above_200_only and not res.get("above_200dma", False):
+                continue
             res.pop("df", None)
             hits.append(res)
 
