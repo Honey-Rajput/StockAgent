@@ -4,10 +4,13 @@ from unittest.mock import patch
 import pandas as pd
 
 from tabs.tab_top_confluence import (
+    _collect_db_strategy_hits,
     audit_symbol_screener,
     build_confluence_export_df,
     build_confluence_reasoning,
     compute_confluence_candidates,
+    compute_position_plan,
+    evaluate_conviction_verdict,
 )
 
 
@@ -118,6 +121,51 @@ def test_confluence_sorting_by_tightest_stop_loss():
     )
     assert [r["symbol"] for r in out] == ["A_TIGHT", "B_LOOSE"]
     assert out[0]["risk_pct"] < out[1]["risk_pct"]
+
+
+def test_conviction_verdict_and_position_plan():
+    good_row = {
+        "days_above_50ma": 45, "rs_nifty": 22.0, "family_count": 3, "tab_count": 6,
+        "risk_pct": 8.0, "day_change_pct": 2.1, "off_1m_high": -3.0, "avg_tv_cr": 12.0,
+        "delivery_pct": 58.0,
+    }
+    v_good = evaluate_conviction_verdict(good_row, audit={"ok": True, "score": 76})
+    assert v_good["verdict"] == "🟢 A+ BUY"
+    assert v_good["checks_passed"] == 7
+    assert v_good["checks_total"] == 7
+    assert v_good["red_flags"] == []
+
+    churn_row = {**good_row, "delivery_pct": 9.2, "day_change_pct": 14.5}
+    v_bad = evaluate_conviction_verdict(churn_row, audit={"ok": True, "score": 72})
+    assert v_bad["verdict"] == "🔴 AVOID"
+    assert any("intraday churn" in f for f in v_bad["red_flags"])
+    assert any("Extended" in f for f in v_bad["red_flags"])
+
+    plan = compute_position_plan(cmp_val=500.0, sl_val=460.0, capital=100_000.0, risk_pct_budget=1.0)
+    assert plan["qty"] == 25  # 1000 / 40
+    assert plan["position_val"] == 12_500.0
+    assert plan["max_loss"] == 1_000.0
+
+
+def test_collect_db_strategy_hits_stage2_only_and_snapshot_fallback():
+    fake_snap = {
+        "scan_results_date": "2026-12-24",
+        "scan_results": [{"symbol": "TORNTPHARM"}],
+        "stage_analysis_results": [
+            {"symbol": "TORNTPHARM", "stage": 2},
+            {"symbol": "DOWNTREND_CO", "stage": 4},
+            {"symbol": "BASING_CO", "stage": 1},
+        ],
+    }
+    with patch("tabs.tab_top_confluence.database.get_all_latest_scan_dates", return_value={}), \
+         patch("tabs.tab_top_confluence.database.get_best_scan_date", return_value=""), \
+         patch("tabs.tab_top_confluence.load_scan_snapshot", return_value=fake_snap):
+        hits, dt = _collect_db_strategy_hits()
+    assert dt == "2026-12-24"
+    assert "VDU Breakout" in hits["TORNTPHARM"]
+    assert "Stage Analysis" in hits["TORNTPHARM"]
+    assert "DOWNTREND_CO" not in hits
+    assert "BASING_CO" not in hits
 
 
 def test_audit_symbol_screener_handles_ok_and_error():

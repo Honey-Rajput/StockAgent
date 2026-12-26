@@ -17,13 +17,14 @@ import pandas as pd
 import streamlit as st
 
 import database
-from data_fetcher import get_top1500_nse_symbols
+from data_fetcher import fetch_nse_delivery_history, get_top1500_nse_symbols
 from local_cache_manager import bulk_get_cached_ohlcv, sync_recent_ohlcv
+from scan_snapshot import load_scan_snapshot
 from screener_analyzer import evaluate_fundamental_verdict, fetch_screener_data
 from tabs.tab_atlas_momentum import compute_atlas_momentum_rows
 from tabs.tab_multibagger_base import scan_multibagger_bases
 from tabs.tab_swing_finalists import find_top10_swing_finalists
-from tabs.tab_volume_squeeze import scan_all_stocks_volume_and_squeeze
+from tabs.tab_volume_squeeze import attach_delivery_metrics, scan_all_stocks_volume_and_squeeze
 from utils import get_day_change_badge_html
 
 
@@ -56,54 +57,239 @@ _DB_TAB_SOURCES: tuple[tuple[str, str, str, str | None], ...] = (
 )
 
 
+# Map each tab label to an independent strategy family to avoid double-counting correlated tabs
+_TAB_TO_FAMILY: dict[str, str] = {
+    "Minervini": "Trend",
+    "20&50 SMA": "Trend",
+    "65 SMA": "Trend",
+    "MA Cross": "Trend",
+    "VPA": "Trend",
+    "9/21 EMA Support": "Trend",
+    "Near 30 SMA": "Trend",
+    "HH/HL Uptrend": "Trend",
+    "Stage Analysis": "Trend",
+    "1M&3M Atlas": "Trend",
+    "Weekly": "Trend",
+    "Monthly": "Trend",
+    "Manas Arora VCP": "Base",
+    "2x Multibagger Base": "Base",
+    "VCP+Minervini": "Base",
+    "VPA Squeeze": "Base",
+    "Flat Base Squeeze": "Base",
+    "NR & Low Sqz": "Base",
+    "High & Mid Sqz": "Base",
+    "VDU Breakout": "Volume",
+    "Increasing Volume": "Volume",
+    "Sqz Fired": "Volume",
+    "Dan Zanger": "Volume",
+    "Vol Profile": "Zone",
+}
+
+# Mapping from DB table key + optional arg -> snapshot/session_state key for fallback when DB is empty
+_SNAPSHOT_FALLBACK_KEYS: dict[tuple[str, str | None], str] = {
+    ("scanned_breakouts", None): "scan_results",
+    ("scanned_trend_setups", "minervini"): "minervini_results",
+    ("scanned_trend_setups", "above_ma"): "above_ma_results",
+    ("scanned_trend_setups", "support_ma"): "support_ma_results",
+    ("scanned_trend_setups", "crossover_ma"): "crossover_ma_results",
+    ("scanned_monthly_momentum", None): "monthly_momentum_results",
+    ("scanned_weekly_momentum", None): "weekly_momentum_results",
+    ("scanned_vcs", "Daily"): "vcs_results",
+    ("scanned_zanger", "Daily"): "zanger_results",
+    ("scanned_vcp_minervini", None): "vcp_minervini_results",
+    ("scanned_vpa", None): "vpa_results",
+    ("scanned_vpa_squeeze", None): "vpa_squeeze_results",
+    ("scanned_flat_base", None): "flat_base_results",
+    ("scanned_near_30sma", None): "near_30sma_results",
+    ("scanned_ema_support", None): "ema_support_results",
+    ("scanned_stage_analysis", None): "stage_analysis_results",
+    ("scanned_hh_hl", None): "hh_hl_results",
+}
+
+
+def compute_position_plan(
+    cmp_val: float,
+    sl_val: float,
+    capital: float = 100_000.0,
+    risk_pct_budget: float = 1.0,
+) -> dict:
+    """Compute risk-managed share quantity, capital deployed, and max loss at SL."""
+    risk_per_share = max(0.0, float(cmp_val) - float(sl_val))
+    max_loss_budget = max(0.0, float(capital) * (float(risk_pct_budget) / 100.0))
+    if risk_per_share <= 0 or cmp_val <= 0 or capital <= 0:
+        return {"qty": 0, "position_val": 0.0, "max_loss": 0.0}
+    qty = int(max_loss_budget // risk_per_share)
+    # Cap position size to available capital (no implicit leverage)
+    max_affordable = int(float(capital) // float(cmp_val))
+    qty = max(0, min(qty, max_affordable))
+    return {
+        "qty": qty,
+        "position_val": round(qty * float(cmp_val), 0),
+        "max_loss": round(qty * risk_per_share, 0),
+    }
+
+
+def evaluate_conviction_verdict(row: dict, audit: dict | None = None) -> dict:
+    """
+    Produce a plain-English 6-point traffic-light verdict for a setup:
+      🟢 A+ BUY  |  🟡 WATCH  |  🔴 AVOID
+    """
+    flags: list[str] = []
+    passed = 0
+    total = 5  # 6th check activates when Screener audit or Delivery % is available
+
+    days_50 = int(row.get("days_above_50ma", 0) or 0)
+    rs_nifty = float(row.get("rs_nifty", 0.0) or 0.0)
+    if days_50 >= 25 and rs_nifty > 0:
+        passed += 1
+    else:
+        flags.append("Weak trend/RS")
+
+    fam_cnt = int(row.get("family_count", 0) or 0)
+    tab_cnt = int(row.get("tab_count", 0) or 0)
+    if fam_cnt >= 3 or tab_cnt >= 5:
+        passed += 1
+    elif tab_cnt < 3:
+        flags.append("Low tab agreement")
+
+    risk_pct = float(row.get("risk_pct", 0.0) or 0.0)
+    if risk_pct <= 12.0:
+        passed += 1
+    elif risk_pct > 18.0:
+        flags.append(f"Wide SL -{risk_pct:.1f}%")
+
+    day_chg = float(row.get("day_change_pct", 0.0) or 0.0)
+    off_1m = float(row.get("off_1m_high", 0.0) or 0.0)
+    if day_chg <= 8.0 and off_1m >= -12.0:
+        passed += 1
+    elif day_chg > 8.0:
+        flags.append(f"Extended +{day_chg:.1f}% today")
+    else:
+        flags.append(f"{off_1m:.1f}% off 1M high")
+
+    avg_tv_cr = float(row.get("avg_tv_cr", 0.0) or 0.0)
+    if avg_tv_cr >= 3.0:
+        passed += 1
+    else:
+        flags.append(f"Low liq ₹{avg_tv_cr:.1f}Cr/d")
+
+    deliv_val = row.get("delivery_pct")
+    if deliv_val is not None:
+        total += 1
+        d_f = float(deliv_val)
+        if d_f >= 40.0:
+            passed += 1
+        elif d_f < 20.0:
+            flags.append(f"Low deliv {d_f:.1f}% (intraday churn)")
+
+    if isinstance(audit, dict) and audit.get("ok"):
+        total += 1
+        sc = int(audit.get("score") or 0)
+        if sc >= 65:
+            passed += 1
+        elif sc < 50:
+            flags.append(f"Weak audit {sc}/100")
+
+    ratio = passed / total if total else 0.0
+    severe_flag = any(
+        ("intraday churn" in f) or ("Weak audit" in f) or ("Wide SL" in f and risk_pct > 22.0)
+        for f in flags
+    )
+    if ratio >= 0.78 and not severe_flag:
+        label = "🟢 A+ BUY"
+    elif severe_flag or ratio < 0.45:
+        label = "🔴 AVOID"
+    else:
+        label = "🟡 WATCH"
+
+    return {
+        "verdict": label,
+        "checks_passed": passed,
+        "checks_total": total,
+        "red_flags": flags,
+    }
+
+
 def _collect_db_strategy_hits() -> tuple[dict[str, list[str]], str]:
-    """Load latest cached strategy appearances across DB tabs."""
+    """Load latest strategy appearances from DB tables, falling back to session/JSON snapshot."""
     hits: dict[str, list[str]] = defaultdict(list)
     freshest_date = ""
     try:
         all_latest = database.get_all_latest_scan_dates() or {}
         best_d = database.get_best_scan_date() or ""
     except Exception:
-        return {}, ""
+        all_latest, best_d = {}, ""
 
-    def _record(rows: list[dict] | None, label: str) -> None:
+    try:
+        snap = load_scan_snapshot() or {}
+    except Exception:
+        snap = {}
+    snap_date = str(snap.get("scan_results_date") or "")
+
+    def _record(rows: list[dict] | None, label: str, stage2_only: bool = False) -> None:
         for r in rows or []:
-            if isinstance(r, dict):
-                sym = str(r.get("symbol", "")).strip().upper().replace(".NS", "")
-                if sym and label not in hits[sym]:
-                    hits[sym].append(label)
+            if not isinstance(r, dict):
+                continue
+            # Never credit Stage 1/3/4 (especially Stage 4 downtrend!) as a bullish Stage Analysis hit
+            if stage2_only and int(r.get("stage") or 0) != 2:
+                continue
+            sym = str(r.get("symbol", "")).strip().upper().replace(".NS", "")
+            if sym and label not in hits[sym]:
+                hits[sym].append(label)
 
     for tbl_key, getter_name, label, arg in _DB_TAB_SOURCES:
+        rows = None
+        is_stage_tbl = tbl_key == "scanned_stage_analysis"
         scan_date = all_latest.get(tbl_key) or best_d
-        if not scan_date:
-            continue
-        if scan_date > freshest_date:
-            freshest_date = scan_date
-        getter = getattr(database, getter_name, None)
-        if getter is None:
-            continue
-        try:
-            # Handle scanned_vcs -> get_cached_vcs(scan_date) which takes 1 arg
-            rows = getter(scan_date, arg) if (arg is not None and getter_name != "get_cached_vcs") else getter(scan_date)
-            _record(rows, label)
-        except Exception:
-            continue
+        if scan_date:
+            getter = getattr(database, getter_name, None)
+            if getter is not None:
+                try:
+                    rows = getter(scan_date, arg) if (arg is not None and getter_name != "get_cached_vcs") else getter(scan_date)
+                    if rows and scan_date > freshest_date:
+                        freshest_date = scan_date
+                except Exception:
+                    rows = None
 
+        # Fallback to st.session_state / last_scan_snapshot.json when DB is empty (e.g., Streamlit Cloud)
+        if not rows:
+            s_key = _SNAPSHOT_FALLBACK_KEYS.get((tbl_key, arg))
+            if s_key:
+                try:
+                    sess_rows = st.session_state.get(s_key)
+                except Exception:
+                    sess_rows = None
+                rows = sess_rows if (isinstance(sess_rows, list) and len(sess_rows) > 0) else snap.get(s_key)
+                if rows and snap_date > freshest_date:
+                    freshest_date = snap_date
+
+        if rows:
+            _record(rows, label, stage2_only=is_stage_tbl)
+
+    # Volume Profile ("Can Buy" zone only)
+    vp_rows = None
     vp_date = all_latest.get("scanned_volume_profile") or best_d
     if vp_date:
         try:
-            vp_rows = database.get_cached_volume_profile(vp_date) or []
-            vp_buy = [
-                r for r in vp_rows
-                if isinstance(r, dict)
-                and (
-                    "Can Buy" in str(r.get("zone", ""))
-                    or (isinstance(r.get("daily"), dict) and "Can Buy" in str(r["daily"].get("zone", "")))
-                )
-            ]
-            _record(vp_buy, "Vol Profile")
+            vp_rows = database.get_cached_volume_profile(vp_date) or None
         except Exception:
-            pass
+            vp_rows = None
+    if not vp_rows:
+        try:
+            sess_vp = st.session_state.get("vp_results")
+        except Exception:
+            sess_vp = None
+        vp_rows = sess_vp if (isinstance(sess_vp, list) and len(sess_vp) > 0) else snap.get("vp_results")
+    if vp_rows:
+        vp_buy = [
+            r for r in vp_rows
+            if isinstance(r, dict)
+            and (
+                "Can Buy" in str(r.get("zone", ""))
+                or (isinstance(r.get("daily"), dict) and "Can Buy" in str(r["daily"].get("zone", "")))
+            )
+        ]
+        _record(vp_buy, "Vol Profile")
 
     return dict(hits), freshest_date
 
@@ -236,19 +422,38 @@ def compute_confluence_candidates(
         burst_power = int(vs.get("burst_power", 0))
         pp_count = int(vs.get("pp_count_20d", 0))
         is_pp = bool(vs.get("is_pocket_pivot", False))
+        families = sorted({_TAB_TO_FAMILY[t] for t in tabs if t in _TAB_TO_FAMILY})
+        family_count = len(families)
+        deliv_pct = vs.get("delivery_pct")
+        deliv_trail = str(vs.get("delivery_trail") or "")
+        deliv_rising = bool(vs.get("delivery_rising_3d", False))
 
         score = 0.0
-        score += min(35.0, len(tabs) * 7.0)
-        score += 12.0 if sw else 0.0
-        score += 12.0 if mb else 0.0
+        # Reward independent strategy families + raw tab breadth
+        score += min(28.0, len(tabs) * 4.5)
+        score += min(16.0, family_count * 4.0)
+        score += 10.0 if sw else 0.0
+        score += 10.0 if mb else 0.0
         score += 8.0 if is_pp else min(4.0, pp_count * 1.5)
-        score += min(10.0, burst_power * 0.4)
-        score += min(10.0, max(0.0, rs_nifty * 0.2))
-        score += 8.0 if (days_50 >= 42 and -8.0 <= off_1m <= 0.0) else (4.0 if days_50 >= 30 else 0.0)
+        score += min(9.0, burst_power * 0.35)
+        score += min(8.0, max(0.0, rs_nifty * 0.2))
+        score += 6.0 if (days_50 >= 42 and -8.0 <= off_1m <= 0.0) else (3.0 if days_50 >= 30 else 0.0)
         if risk_pct <= 9.0:
             score += 5.0
         elif risk_pct <= 14.0:
             score += 2.5
+        # Delivery % adjustment: reward accumulation, penalize heavy intraday churn
+        if deliv_pct is not None:
+            d_f = float(deliv_pct)
+            if d_f >= 50.0:
+                score += 6.0
+            elif d_f >= 40.0:
+                score += 3.0
+            elif d_f < 20.0:
+                score -= 8.0
+        if deliv_rising:
+            score += 3.0
+        score = max(0.0, min(100.0, score))
 
         sqz_display = ("NR7+" if is_nr7 else "") + sqz_state
         row = {
@@ -264,6 +469,9 @@ def compute_confluence_candidates(
             "avg_tv_cr": round(avg_tv_cr, 1),
             "vol_vs_20": round(float(vs.get("vol_vs_20", 0.0)), 2),
             "consec_vol_days": int(vs.get("consec_vol_days", 0)),
+            "delivery_pct": float(deliv_pct) if deliv_pct is not None else None,
+            "delivery_trail": deliv_trail,
+            "delivery_rising_3d": deliv_rising,
             "is_pocket_pivot": is_pp,
             "pp_vol_ratio": round(float(vs.get("pp_vol_ratio", 0.0)), 2),
             "pp_count_20d": pp_count,
@@ -279,12 +487,16 @@ def compute_confluence_candidates(
             "target_20": round(cmp_val * 1.20, 2),
             "target_30": round(cmp_val * 1.30, 2),
             "tab_count": len(tabs),
+            "family_count": family_count,
+            "families": families,
             "tabs": tabs,
             "tabs_str": ", ".join(tabs),
             "conf_score": round(score, 1),
             "mb_style": mb.get("setup_style", "") if isinstance(mb, dict) else "",
             "sw_verdict": sw.get("verdict", "") if isinstance(sw, dict) else "",
         }
+        verdict_info = evaluate_conviction_verdict(row)
+        row.update(verdict_info)
         row["reason"] = build_confluence_reasoning(row)
         out.append(row)
 
@@ -330,6 +542,11 @@ def _run_universe_confluence_collection(force_refresh: bool = False) -> dict:
     mb_rows = {r["symbol"]: r for r in mb_list if isinstance(r, dict) and "symbol" in r}
 
     vol_sqz_list = scan_all_stocks_volume_and_squeeze(symbols=syms, sync_live=False)
+    try:
+        deliv_bundle = fetch_nse_delivery_history(days=3)
+    except Exception:
+        deliv_bundle = {"date": "", "dates": [], "data": {}, "history": {}}
+    vol_sqz_list = attach_delivery_metrics(vol_sqz_list, deliv_bundle)
     vol_sqz_rows = {r["symbol"]: r for r in vol_sqz_list if isinstance(r, dict) and "symbol" in r}
 
     db_hits, db_date = _collect_db_strategy_hits()
@@ -341,6 +558,7 @@ def _run_universe_confluence_collection(force_refresh: bool = False) -> dict:
         "mb_rows": mb_rows,
         "db_hits": db_hits,
         "db_date": db_date,
+        "deliv_date": str(deliv_bundle.get("date") or ""),
         "bulk_ohlcv": bulk,
         "universe_count": len(vol_sqz_rows),
     }
@@ -447,10 +665,38 @@ def _render_confluence_table(
     *,
     score_key: str = "conf_score",
     score_label: str = "Score",
+    capital: float = 100_000.0,
+    risk_pct_budget: float = 1.0,
 ) -> None:
     rows_html: list[str] = []
     for r in rows:
         sym = r["symbol"]
+        audit = screener_cache.get(sym)
+        v_info = evaluate_conviction_verdict(r, audit=audit)
+        v_lbl = v_info["verdict"]
+        v_col = "#00e676" if "A+" in v_lbl else ("#fbbf24" if "WATCH" in v_lbl else "#f87171")
+        v_bg = "rgba(0,230,118,0.14)" if "A+" in v_lbl else ("rgba(251,191,36,0.14)" if "WATCH" in v_lbl else "rgba(248,113,113,0.14)")
+        flags_html = (
+            f'<div style="font-size:0.65rem;color:#fca5a5;margin-top:2px;">⚠ {" · ".join(v_info["red_flags"])}</div>'
+            if v_info["red_flags"] else ""
+        )
+        plan = compute_position_plan(r["cmp"], r["sl"], capital=capital, risk_pct_budget=risk_pct_budget)
+        plan_html = (
+            f'<div style="color:#e2e8f0;font-weight:700;">{plan["qty"]} qty</div>'
+            f'<div style="font-size:0.66rem;color:#94a3b8;">₹{plan["position_val"]:,.0f} · max -₹{plan["max_loss"]:,.0f}</div>'
+            if plan["qty"] > 0 else '<span style="color:#64748b;font-size:0.7rem;">—</span>'
+        )
+        d_pct = r.get("delivery_pct")
+        d_trail = str(r.get("delivery_trail") or "")
+        if d_pct is not None:
+            d_col = "#00e676" if float(d_pct) >= 50 else ("#38bdf8" if float(d_pct) >= 40 else ("#f87171" if float(d_pct) < 20 else "#cbd5e1"))
+            deliv_html = (
+                f'<div style="font-weight:800;color:{d_col};">{float(d_pct):.1f}%</div>'
+                + (f'<div style="font-size:0.64rem;color:#94a3b8;white-space:nowrap;">{d_trail}</div>' if d_trail else "")
+            )
+        else:
+            deliv_html = '<span style="color:#64748b;">—</span>'
+
         rank_num = int(r["rank"])
         rank_badge = "🥇 #1" if rank_num == 1 else ("🥈 #2" if rank_num == 2 else ("🥉 #3" if rank_num == 3 else f"#{rank_num}"))
         rank_col = "#fbbf24" if rank_num <= 3 else "#94a3b8"
@@ -473,14 +719,18 @@ def _render_confluence_table(
             f'color:#bae6fd;padding:1px 5px;border-radius:3px;font-size:0.66rem;margin:1px;">{t}</span>'
             for t in r["tabs"]
         )
+        fam_cnt = int(r.get("family_count", 0))
         tv_link = f"https://in.tradingview.com/chart/?symbol=NSE:{sym}"
 
         rows_html.append(
             f'<tr style="border-bottom:1px solid rgba(255,255,255,0.06);vertical-align:top;">'
             f'<td style="padding:8px 6px;text-align:center;color:{rank_col};font-weight:800;white-space:nowrap;">{rank_badge}</td>'
+            f'<td style="padding:8px 6px;text-align:center;white-space:nowrap;">'
+            f'<span style="background:{v_bg};color:{v_col};border:1px solid {v_col};padding:2px 6px;border-radius:4px;font-weight:800;font-size:0.72rem;">{v_lbl}</span>'
+            f'<div style="font-size:0.66rem;color:#94a3b8;margin-top:3px;">{v_info["checks_passed"]}/{v_info["checks_total"]} checks</div></td>'
             f'<td style="padding:8px 6px;text-align:center;">'
             f'<span style="background:{sc_bg};color:{sc_col};border:1px solid {sc_col};padding:2px 7px;border-radius:4px;font-weight:800;">{sc:.1f}</span>'
-            f'<div style="font-size:0.66rem;color:#94a3b8;margin-top:3px;">{r["tab_count"]} tabs</div></td>'
+            f'<div style="font-size:0.66rem;color:#94a3b8;margin-top:3px;">{r["tab_count"]} tabs · {fam_cnt}/4 fam</div></td>'
             f'<td style="padding:8px 6px;min-width:115px;">'
             f'<a href="{tv_link}" target="_blank" style="color:#38bdf8;font-weight:800;text-decoration:none;">{sym} ↗</a>'
             f'<div style="font-size:0.69rem;color:#64748b;">{r["sector"]} · ₹{r["avg_tv_cr"]:.1f}Cr/d</div></td>'
@@ -490,18 +740,20 @@ def _render_confluence_table(
             f'<td style="padding:8px 6px;text-align:right;white-space:nowrap;">'
             f'<div style="color:#e2e8f0;font-weight:600;">₹{r["sl"]:,.2f}</div>'
             f'<div style="color:{sl_col};font-weight:800;font-size:0.76rem;">-{risk_pct:.1f}% risk</div></td>'
+            f'<td style="padding:8px 6px;text-align:center;white-space:nowrap;">{plan_html}</td>'
             f'<td style="padding:8px 6px;text-align:right;white-space:nowrap;font-size:0.78rem;">'
             f'<div style="color:#38bdf8;font-weight:700;">+20%: ₹{r["target_20"]:,.2f}</div>'
             f'<div style="color:#00e676;font-weight:700;">+30%: ₹{r["target_30"]:,.2f}</div></td>'
+            f'<td style="padding:8px 6px;text-align:center;white-space:nowrap;font-size:0.74rem;">{deliv_html}</td>'
             f'<td style="padding:8px 6px;text-align:center;white-space:nowrap;font-size:0.75rem;">'
             f'<div style="color:#e2e8f0;">1M {r["ret_1m"]:+.1f}% · 3M {r["ret_3m"]:+.1f}%</div>'
             f'<div style="color:{rs_col};font-weight:700;">RS {r["rs_nifty"]:+.1f}% · Off1M {r["off_1m_high"]:+.1f}%</div></td>'
             f'<td style="padding:8px 6px;text-align:center;white-space:nowrap;font-size:0.74rem;">'
             f'<div style="font-weight:700;color:#f8fafc;">{r["sqz_display"]}</div>'
             f'<div>{pp_txt} · <span style="color:#fbbf24;">Burst {r["burst_power"]}</span></div></td>'
-            f'<td style="padding:8px 6px;min-width:190px;max-width:250px;">{tab_badges}</td>'
-            f'<td style="padding:8px 6px;min-width:145px;">{_format_screener_cell(screener_cache.get(sym))}</td>'
-            f'<td style="padding:8px 6px;min-width:200px;max-width:280px;font-size:0.72rem;color:#cbd5e1;line-height:1.35;">{r["reason"]}</td>'
+            f'<td style="padding:8px 6px;min-width:170px;max-width:230px;">{tab_badges}</td>'
+            f'<td style="padding:8px 6px;min-width:140px;">{_format_screener_cell(audit)}</td>'
+            f'<td style="padding:8px 6px;min-width:190px;max-width:260px;font-size:0.72rem;color:#cbd5e1;line-height:1.35;">{r["reason"]}{flags_html}</td>'
             f'</tr>'
         )
 
@@ -510,16 +762,19 @@ def _render_confluence_table(
         '<table style="width:100%;border-collapse:collapse;font-size:0.82rem;">'
         '<thead><tr style="background:rgba(255,255,255,0.04);border-bottom:1px solid rgba(255,255,255,0.12);color:#94a3b8;font-size:0.74rem;text-transform:uppercase;">'
         '<th style="padding:10px 6px;">Rank</th>'
+        '<th style="padding:10px 6px;">Verdict</th>'
         f'<th style="padding:10px 6px;">{score_label}</th>'
         '<th style="padding:10px 6px;text-align:left;">Stock</th>'
         '<th style="padding:10px 6px;text-align:right;">CMP / Day</th>'
         '<th style="padding:10px 6px;text-align:right;">SL / Risk</th>'
+        '<th style="padding:10px 6px;">Size Plan</th>'
         '<th style="padding:10px 6px;text-align:right;">+20% / +30%</th>'
+        '<th style="padding:10px 6px;">Deliv % (3D)</th>'
         '<th style="padding:10px 6px;">1M / 3M / RS</th>'
         '<th style="padding:10px 6px;">Sqz / PP / Burst</th>'
         '<th style="padding:10px 6px;text-align:left;">Tabs Matched</th>'
         '<th style="padding:10px 6px;text-align:left;">Screener Audit</th>'
-        '<th style="padding:10px 6px;text-align:left;">Why Selected</th>'
+        '<th style="padding:10px 6px;text-align:left;">Why Selected / Flags</th>'
         '</tr></thead>'
         f'<tbody>{"".join(rows_html)}</tbody></table></div>',
         unsafe_allow_html=True,
@@ -534,6 +789,8 @@ def build_confluence_export_df(rows: list[dict], screener_cache: dict[str, dict]
         au_ok = bool(au.get("ok"))
         export_rows.append({
             "Rank": r.get("rank"),
+            "Verdict": r.get("verdict"),
+            "Checks": f"{r.get('checks_passed', 0)}/{r.get('checks_total', 5)}",
             "Blended Score": r.get("blended_score"),
             "Tech Score": r.get("conf_score"),
             "Symbol": r.get("symbol"),
@@ -544,12 +801,15 @@ def build_confluence_export_df(rows: list[dict], screener_cache: dict[str, dict]
             "Risk %": r.get("risk_pct"),
             "Target +20%": r.get("target_20"),
             "Target +30%": r.get("target_30"),
+            "Delivery %": r.get("delivery_pct"),
+            "Delivery (3D)": r.get("delivery_trail"),
             "1M %": r.get("ret_1m"),
             "3M %": r.get("ret_3m"),
             "Off 1M High %": r.get("off_1m_high"),
             "RS vs Nifty %": r.get("rs_nifty"),
             "Squeeze": r.get("sqz_display"),
             "Burst Power": r.get("burst_power"),
+            "Families": f"{r.get('family_count', 0)}/4",
             "Tabs Count": r.get("tab_count"),
             "Tabs Matched": r.get("tabs_str"),
             "Screener Score": au.get("score") if au_ok else r.get("fund_score"),
@@ -558,6 +818,7 @@ def build_confluence_export_df(rows: list[dict], screener_cache: dict[str, dict]
             "ROCE %": au.get("roce") if au_ok else r.get("roce"),
             "D/E": au.get("de") if au_ok else r.get("de"),
             "Why Selected": r.get("reason"),
+            "Red Flags": " | ".join(r.get("red_flags") or []),
         })
     df_out = pd.DataFrame(export_rows)
     if "Blended Score" in df_out.columns and df_out["Blended Score"].isna().all():
@@ -646,14 +907,27 @@ def render() -> None:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         refresh = st.button("🔄 Refresh Prices", key="tc_refresh", use_container_width=True)
 
-    f1, f2, f3 = st.columns([2.4, 1.6, 1.8])
+    f1, f2, f3, f4 = st.columns([2.0, 1.4, 1.4, 1.8])
     with f1:
         search_q = st.text_input("🔍 Filter Symbol / Sector / Tab:", "", placeholder="e.g. ADANI, VCP, Sqz Fired...", key="tc_search").strip().upper()
     with f2:
-        sqz_only = st.checkbox("Only Coiled / Fired (NR7/Sqz)", value=False, key="tc_sqz_only")
+        verdict_filter = st.selectbox(
+            "Verdict Filter:",
+            ["All Ranked", "🟢 A+ BUY Only", "🟢 A+ & 🟡 WATCH"],
+            index=0,
+            key="tc_verdict_filter",
+        )
     with f3:
+        sqz_only = st.checkbox("Only Coiled / Fired (NR7/Sqz)", value=False, key="tc_sqz_only")
+    with f4:
         st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
         run_audit = st.button("🔍 Audit Displayed Picks on Screener.in", key="tc_audit_btn", use_container_width=True)
+
+    p1, p2, _ = st.columns([1.4, 1.4, 3.8])
+    with p1:
+        capital_val = float(st.number_input("💼 Capital (₹):", min_value=10000, value=100000, step=10000, key="tc_capital"))
+    with p2:
+        risk_budget_val = float(st.number_input("🎯 Risk / Trade (%):", min_value=0.25, max_value=5.0, value=1.0, step=0.25, key="tc_risk_budget"))
 
     if refresh or _CACHE_DATA_KEY not in st.session_state:
         with st.spinner("Syncing latest prices & aggregating all tabs..."):
@@ -690,6 +964,14 @@ def render() -> None:
         ]
 
     screener_cache: dict[str, dict] = get_shared_screener_cache()
+    for r in ranked:
+        r.update(evaluate_conviction_verdict(r, audit=screener_cache.get(r["symbol"])))
+
+    if verdict_filter == "🟢 A+ BUY Only":
+        ranked = [r for r in ranked if "A+" in str(r.get("verdict", ""))]
+    elif verdict_filter == "🟢 A+ & 🟡 WATCH":
+        ranked = [r for r in ranked if "AVOID" not in str(r.get("verdict", ""))]
+
     if sort_by == "🟢 Screener Fund Score ↓":
         ranked.sort(
             key=lambda r: (
@@ -710,18 +992,20 @@ def render() -> None:
 
     med_risk = round(float(pd.Series([r["risk_pct"] for r in disp]).median()), 1) if disp else 0.0
     audited_cnt = sum(1 for r in disp if (screener_cache.get(r["symbol"]) or {}).get("ok"))
+    a_plus_cnt = sum(1 for r in ranked if "A+" in str(r.get("verdict", "")))
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Qualified Pool", len(ranked), f"of {bundle.get('universe_count', 0)} liquid scanned")
-    k2.metric("Showing Picks", len(disp), f"Top {top_n}")
-    k3.metric("Median SL Risk", f"-{med_risk:.1f}%", f"Cap ≤ -{max_risk_pct}%")
-    k4.metric("Screener Audited", f"{audited_cnt}/{len(disp)}", f"DB cache: {bundle.get('db_date') or 'N/A'}")
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Qualified Pool", len(ranked), f"of {bundle.get('universe_count', 0)} scanned")
+    k2.metric("🟢 A+ BUY Setups", a_plus_cnt, "ready to inspect")
+    k3.metric("Showing Picks", len(disp), f"Top {top_n}")
+    k4.metric("Median SL Risk", f"-{med_risk:.1f}%", f"Cap ≤ -{max_risk_pct}%")
+    k5.metric("Screener Audited", f"{audited_cnt}/{len(disp)}", f"Cache: {bundle.get('db_date') or 'N/A'}")
 
     if not disp:
-        st.info("No stocks matched current filters. Try raising Max Off 1M High % or Max SL Risk %.")
+        st.info("No stocks matched current filters. Try switching Verdict Filter to 'All Ranked' or raising Max SL Risk %.")
         return
 
     # Export bar
     _render_confluence_export_bar(ranked, disp, screener_cache, "top_confluence", "tc")
 
-    _render_confluence_table(disp, screener_cache)
+    _render_confluence_table(disp, screener_cache, capital=capital_val, risk_pct_budget=risk_budget_val)

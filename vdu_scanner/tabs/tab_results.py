@@ -175,6 +175,32 @@ def render():
         else:
             # Sort results descending by score
             sorted_scan = sorted(scan_data, key=lambda x: x['signal_strength'], reverse=True)
+            clean_cnt = sum(1 for r in sorted_scan if r.get('above_50dma') and r.get('above_200dma'))
+            above50_cnt = sum(1 for r in sorted_scan if r.get('above_50dma'))
+            q_col1, q_col2 = st.columns([2.4, 3.6])
+            with q_col1:
+                vdu_quality_mode = st.selectbox(
+                    "🎯 Quality Filter:",
+                    [
+                        "All Loaded",
+                        f"Clean Only — Above 50 & 200 DMA ({clean_cnt})",
+                        f"Above 50 DMA Only ({above50_cnt})",
+                        "High Score (≥ 55)",
+                    ],
+                    index=0,
+                    key="vdu_results_quality_filter",
+                )
+            with q_col2:
+                st.caption(
+                    f"✨ **{clean_cnt} / {len(sorted_scan)}** breakouts are above both **50 & 200 DMA** "
+                    f"(use the Quality Filter to hide weaker below-MA setups without losing any raw scan results)."
+                )
+            if vdu_quality_mode.startswith("Clean Only"):
+                sorted_scan = [r for r in sorted_scan if r.get('above_50dma') and r.get('above_200dma')]
+            elif vdu_quality_mode.startswith("Above 50 DMA"):
+                sorted_scan = [r for r in sorted_scan if r.get('above_50dma')]
+            elif vdu_quality_mode.startswith("High Score"):
+                sorted_scan = [r for r in sorted_scan if float(r.get('signal_strength') or 0) >= 55.0]
             
             # Download Results Option - safely convert date fields
             def _safe_date(v):
