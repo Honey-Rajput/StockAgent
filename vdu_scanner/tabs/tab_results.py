@@ -92,6 +92,7 @@ def _run_quick_live_vdu_scan() -> list[dict]:
     above_200_only = bool(st.session_state.get("vdu_above_200dma_only", False))
 
     hits = []
+    pool = []
     for sym in syms:
         df = bulk.get(sym)
         if df is None or len(df) < 50:
@@ -100,20 +101,27 @@ def _run_quick_live_vdu_scan() -> list[dict]:
             sym, df,
             min_dry_days=min_dry,
             max_dry_days=max_dry,
-            min_volume_ratio=min_vr,
-            min_price_change=min_pc,
-            min_dry_spikes=min_spikes,
+            min_volume_ratio=min(min_vr, 1.2),
+            min_price_change=min(min_pc, 1.0),
+            min_dry_spikes=0,
         )
-        if res and float(res.get("signal_strength", 0.0)) >= min_score:
-            if above_50_only and not res.get("above_50dma", False):
-                continue
-            if above_200_only and not res.get("above_200dma", False):
-                continue
+        if res:
             res.pop("df", None)
-            hits.append(res)
+            pool.append(res)
 
-    hits.sort(key=lambda x: x.get("signal_strength", 0.0), reverse=True)
+    from scan_orchestrator import filter_vdu_candidates
+    hits = filter_vdu_candidates(
+        pool,
+        min_vol_ratio=min_vr,
+        min_price_chg=min_pc,
+        min_dry_spikes=min_spikes,
+        min_signal_str=min_score,
+        above_50dma_only=above_50_only,
+        above_200dma_only=above_200_only,
+    )
     today_str = get_market_date(for_display=False)
+    st.session_state.vdu_raw_candidates = pool
+    st.session_state.vdu_scan_dry_range = (min_dry, max_dry)
     st.session_state.scan_results = hits
     st.session_state.total_scanned = len(bulk)
     st.session_state["scan_results_date"] = today_str
@@ -124,7 +132,27 @@ def _run_quick_live_vdu_scan() -> list[dict]:
 
 
 def render():
-    scan_data = st.session_state.get('scan_results', [])
+    from scan_orchestrator import filter_vdu_candidates
+    raw_pool = st.session_state.get('vdu_raw_candidates') or []
+    cur_vr = float(st.session_state.get("vdu_min_vol_ratio_v10", MIN_VOLUME_RATIO))
+    cur_pc = float(st.session_state.get("vdu_min_price_chg_v10", MIN_PRICE_CHANGE))
+    cur_spikes = int(st.session_state.get("vdu_min_dry_spikes_v10", 9))
+    cur_score = float(st.session_state.get("vdu_min_signal_str_v10", 60))
+    cur_50 = bool(st.session_state.get("vdu_above_50dma_only", False))
+    cur_200 = bool(st.session_state.get("vdu_above_200dma_only", False))
+    using_live_pool = len(raw_pool) > 0
+    if using_live_pool:
+        scan_data = filter_vdu_candidates(
+            raw_pool,
+            min_vol_ratio=cur_vr,
+            min_price_chg=cur_pc,
+            min_dry_spikes=cur_spikes,
+            min_signal_str=cur_score,
+            above_50dma_only=cur_50,
+            above_200dma_only=cur_200,
+        )
+    else:
+        scan_data = st.session_state.get('scan_results', [])
     is_admin = st.session_state.get('is_admin', False)
     try:
         # 1. Premium Metrics Row
@@ -165,6 +193,12 @@ def render():
             with c_msg:
                 if scan_data is None:
                     st.info("💡 Get started by clicking '**Run Full Scanner**' in the sidebar or '**⚡ Quick Live VDU Scan**' on the right.")
+                elif using_live_pool:
+                    st.info(
+                        f"🎯 **0 of {len(raw_pool)}** VDU candidates from your last scan matched the active sidebar filters "
+                        f"(Vol ≥ `{cur_vr:.1f}x`, Price ≥ `+{cur_pc:.1f}%`, Spikes ≥ `{cur_spikes}`, Score ≥ `{cur_score:.0f}`). "
+                        f"Lower any slider on the left to see matches **instantly** — no rescan needed."
+                    )
                 else:
                     st.info("ℹ️ No saved VDU breakouts loaded (Neon DB quota exceeded / no breakouts matched current filters). Run a quick live VDU scan or loosen sidebar thresholds.")
             with c_qbtn:
@@ -175,6 +209,11 @@ def render():
         else:
             # Sort results descending by score
             sorted_scan = sorted(scan_data, key=lambda x: x['signal_strength'], reverse=True)
+            if using_live_pool:
+                st.caption(
+                    f"⚡ Live-filtered **{len(sorted_scan)} / {len(raw_pool)}** VDU candidates saved by your last scan — "
+                    f"moving sidebar sliders updates this table **instantly** without re-running the scanner."
+                )
             clean_cnt = sum(1 for r in sorted_scan if r.get('above_50dma') and r.get('above_200dma'))
             above50_cnt = sum(1 for r in sorted_scan if r.get('above_50dma'))
             q_col1, q_col2 = st.columns([2.4, 3.6])

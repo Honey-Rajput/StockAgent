@@ -27,6 +27,66 @@ from vcp_minervini import MinerviniVCPAnalyzer, VCPConfig
 from zanger_scanner import scan_zanger, ZangerConfig
 from local_cache_manager import resample_ohlcv
 
+def matches_vdu_filters(
+    item: dict | None,
+    min_vol_ratio: float = 3.0,
+    min_price_chg: float = 6.0,
+    min_dry_spikes: int = 9,
+    min_signal_str: float = 60.0,
+    above_50dma_only: bool = False,
+    above_200dma_only: bool = False,
+) -> bool:
+    """Return True if a VDU candidate dict satisfies the active sidebar VDU filters."""
+    if not isinstance(item, dict):
+        return False
+    if int(item.get("dry_spikes") or 0) < int(min_dry_spikes):
+        return False
+    if float(item.get("signal_strength") or 0.0) < float(min_signal_str):
+        return False
+    if above_50dma_only and not bool(item.get("above_50dma", False)):
+        return False
+    if above_200dma_only and not bool(item.get("above_200dma", False)):
+        return False
+    if item.get("setup_type") == "VDU Breakout":
+        if float(item.get("volume_ratio") or 0.0) < float(min_vol_ratio):
+            return False
+        best_pct = max(
+            float(item.get("pct_change_intraday", item.get("day_change_pct", 0.0)) or 0.0),
+            float(item.get("day_change_pct", 0.0) or 0.0),
+        )
+        if best_pct < float(min_price_chg):
+            return False
+    return True
+
+
+def filter_vdu_candidates(
+    candidates: list[dict] | None,
+    min_vol_ratio: float = 3.0,
+    min_price_chg: float = 6.0,
+    min_dry_spikes: int = 9,
+    min_signal_str: float = 60.0,
+    above_50dma_only: bool = False,
+    above_200dma_only: bool = False,
+) -> list[dict]:
+    """Filter a saved VDU candidate pool against live sidebar thresholds (sorted by score desc)."""
+    if not candidates:
+        return []
+    out = [
+        item for item in candidates
+        if matches_vdu_filters(
+            item,
+            min_vol_ratio=min_vol_ratio,
+            min_price_chg=min_price_chg,
+            min_dry_spikes=min_dry_spikes,
+            min_signal_str=min_signal_str,
+            above_50dma_only=above_50dma_only,
+            above_200dma_only=above_200dma_only,
+        )
+    ]
+    out.sort(key=lambda x: float(x.get("signal_strength") or 0.0), reverse=True)
+    return out
+
+
 def process_single_symbol(sym, df, benchmark_df=None, open_price_map=None, close_price_map=None, high_price_map=None, low_price_map=None, volume_map=None,
                           min_dry=None, max_dry=None, min_vol_ratio=None, min_price_chg=None, min_dry_spikes=None,
                           min_signal_str=None, above_50dma_only=False, above_200dma_only=False, vcp_max_tightness=None,
@@ -58,6 +118,7 @@ def process_single_symbol(sym, df, benchmark_df=None, open_price_map=None, close
         "crossover_ma": None,
         "minervini": None,
         "flagged": None,
+        "vdu_candidate": None,
 
         "wt": None,
         "vcs": None,
@@ -474,9 +535,24 @@ def process_single_symbol(sym, df, benchmark_df=None, open_price_map=None, close
                     "confidence": min_confidence, "recommendation": compute_rich_analysis(df_ma, sym, "Minervini Stage-2", base_minervini_rec, indicators=ind)
                 }
                 
-        scan_res = scan_stock(symbol=sym, df=df, min_dry_days=min_dry, max_dry_days=max_dry, min_volume_ratio=min_vol_ratio, min_price_change=min_price_chg, min_dry_spikes=min_dry_spikes, indicators=ind)
-        if scan_res and scan_res.get('signal_strength', 0) >= min_signal_str:
-            if (not above_50dma_only or scan_res.get('above_50dma', False)) and (not above_200dma_only or scan_res.get('above_200dma', False)):
+        vdu_pool_min_vr = min(min_vol_ratio, 1.2)
+        vdu_pool_min_pc = min(min_price_chg, 1.0)
+        scan_res = scan_stock(
+            symbol=sym, df=df, min_dry_days=min_dry, max_dry_days=max_dry,
+            min_volume_ratio=vdu_pool_min_vr, min_price_change=vdu_pool_min_pc,
+            min_dry_spikes=0, indicators=ind,
+        )
+        if scan_res:
+            res["vdu_candidate"] = scan_res
+            if matches_vdu_filters(
+                scan_res,
+                min_vol_ratio=min_vol_ratio,
+                min_price_chg=min_price_chg,
+                min_dry_spikes=min_dry_spikes,
+                min_signal_str=min_signal_str,
+                above_50dma_only=above_50dma_only,
+                above_200dma_only=above_200dma_only,
+            ):
                 res["flagged"] = scan_res
                 
     if scan_mode in ("all", "full"):

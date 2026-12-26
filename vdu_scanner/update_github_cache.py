@@ -111,7 +111,7 @@ def run_update(
     )
 
     state = {
-        "scan_results": [], "gapup_results": [], "above_ma_results": [], "support_ma_results": [],
+        "scan_results": [], "vdu_raw_candidates": [], "gapup_results": [], "above_ma_results": [], "support_ma_results": [],
         "crossover_ma_results": [], "minervini_results": [], "stage_analysis_results": [],
         "wt_results": [], "vcs_results": [], "vpa_results": [], "vp_results": [],
         "ema_support_results": [], "vpa_squeeze_results": [], "vpa_squeeze_weekly_results": [],
@@ -124,7 +124,7 @@ def run_update(
     }
 
     key_map = {
-        "flagged": "scan_results", "gapup": "gapup_results", "above_ma": "above_ma_results",
+        "flagged": "scan_results", "vdu_candidate": "vdu_raw_candidates", "gapup": "gapup_results", "above_ma": "above_ma_results",
         "support_ma": "support_ma_results", "crossover_ma": "crossover_ma_results", "minervini": "minervini_results",
         "stage_analysis": "stage_analysis_results", "wt": "wt_results", "vcs": "vcs_results",
         "vpa": "vpa_results", "volume_profile": "vp_results", "ema_support": "ema_support_results",

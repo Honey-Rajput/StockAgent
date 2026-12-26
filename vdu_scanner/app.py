@@ -1836,6 +1836,7 @@ if run_full or run_sma:
                 
             failed_count = 0
             flagged_list = []
+            vdu_raw_candidates_list = []
             gapup_list = []
             structural_vcp_list = []
             above_ma_list = []
@@ -2073,6 +2074,7 @@ if run_full or run_sma:
                     if res.get("crossover_ma"): crossover_ma_list.append(res["crossover_ma"])
                     if res.get("minervini"): minervini_list.append(res["minervini"])
                     if res.get("flagged"): flagged_list.append(res["flagged"])
+                    if res.get("vdu_candidate"): vdu_raw_candidates_list.append(res["vdu_candidate"])
                     if res.get("wt"): wt_list.append(res["wt"])
                     if res.get("vcs"): vcs_list.append(res["vcs"])
                     if res.get("structural_vcp"): structural_vcp_list.append(res["structural_vcp"])
@@ -2165,6 +2167,7 @@ if run_full or run_sma:
                             if res.get("crossover_ma"): crossover_ma_list.append(res["crossover_ma"])
                             if res.get("minervini"): minervini_list.append(res["minervini"])
                             if res.get("flagged"): flagged_list.append(res["flagged"])
+                            if res.get("vdu_candidate"): vdu_raw_candidates_list.append(res["vdu_candidate"])
                             if res.get("wt"): wt_list.append(res["wt"])
                             if res.get("vcs"): vcs_list.append(res["vcs"])
                             if res.get("structural_vcp"): structural_vcp_list.append(res["structural_vcp"])
@@ -2212,7 +2215,7 @@ if run_full or run_sma:
                                 return res
                     return None
 
-                if len(flagged_list) == 0:
+                if len(flagged_list) == 0 and len(vdu_raw_candidates_list) == 0:
                     fb = _resolve_fallback(_db_fb.get_cached_breakouts, "scanned_breakouts")
                     if fb:
                         flagged_list = fb
@@ -2260,6 +2263,8 @@ if run_full or run_sma:
             except Exception as _fb_err:
                 print(f"Post-scan cache fallback error: {_fb_err}")
             st.session_state.scan_results = flagged_list
+            st.session_state.vdu_raw_candidates = vdu_raw_candidates_list
+            st.session_state.vdu_scan_dry_range = (int(min_dry), int(max_dry))
             st.session_state.gapup_results = gapup_list
             st.session_state.above_ma_results = above_ma_list
             st.session_state.support_ma_results = support_ma_list

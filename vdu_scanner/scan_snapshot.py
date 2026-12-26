@@ -103,6 +103,7 @@ def _fetch_snapshot_from_github() -> tuple[dict[str, Any] | None, str]:
 
 _SNAPSHOT_LIST_KEYS: tuple[str, ...] = (
     "scan_results",
+    "vdu_raw_candidates",
     "gapup_results",
     "above_ma_results",
     "support_ma_results",

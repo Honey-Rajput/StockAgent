@@ -395,6 +395,7 @@ def scan_stock(
         "dry_end_date":     pd.to_datetime(end_dt),
         "signal_strength":  score,
         "pct_change_today": round(day_change_pct, 2),
+        "pct_change_intraday": round(pct_change_intraday, 2),
         "above_50dma":      above_50dma,
         "above_200dma":     above_200dma,
         "df":               df_indicators,
